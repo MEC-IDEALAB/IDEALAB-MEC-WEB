@@ -19,6 +19,7 @@ const expectedTests = [
 const manifestPath = 'supabase/validation/ledger/project-create-candidate-source.json';
 const appliedLedgerPath = 'supabase/validation/ledger/project-create-applied.json';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const canonicalSourceBytes = bytes => Buffer.from(bytes.toString('utf8').replace(/\r\n?/g, '\n'), 'utf8');
 
 export async function loadVerifiedProjectCreateSources(root = resolve(fileURLToPath(new URL('../', import.meta.url)))) {
   const manifest = JSON.parse(await readFile(join(root, manifestPath), 'utf8'));
@@ -44,7 +45,7 @@ export async function loadVerifiedProjectCreateSources(root = resolve(fileURLToP
       || entry.version <= lastArchivedVersion || (index > 0 && entry.version <= manifest.migrations[index - 1].version)) {
       throw new Error('Project-create candidate migrations are missing, reordered, or relabeled.');
     }
-    const bytes = await readFile(join(root, file));
+    const bytes = canonicalSourceBytes(await readFile(join(root, file)));
     if (bytes.length !== entry.utf8_bytes || digest(bytes) !== entry.sha256) {
       throw new Error(`Project-create candidate SQL fingerprint mismatch for ${version}.`);
     }
@@ -56,7 +57,7 @@ export async function loadVerifiedProjectCreateSources(root = resolve(fileURLToP
     const file = expectedTests[index];
     const entry = manifest.tests[index];
     if (entry?.file !== file) throw new Error('Project-create candidate tests are missing or reordered.');
-    const bytes = await readFile(join(root, file));
+    const bytes = canonicalSourceBytes(await readFile(join(root, file)));
     if (bytes.length !== entry.utf8_bytes || digest(bytes) !== entry.sha256) {
       throw new Error(`Project-create candidate test fingerprint mismatch for ${file}.`);
     }

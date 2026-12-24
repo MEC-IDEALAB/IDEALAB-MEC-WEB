@@ -10,23 +10,31 @@ BEGIN
     END LOOP;
   END LOOP;
   FOREACH f IN ARRAY ARRAY['idealab_private.get_projects_v1(text,text,timestamptz,uuid)','idealab_private.get_project_v1(uuid)',
-    'idealab_private.get_own_project_requests_v1()','idealab_private.mutate_project_v1(jsonb,uuid)',
-    'public.get_projects_v1(text,text,timestamptz,uuid)','public.get_project_v1(uuid)','public.get_own_project_requests_v1()','public.mutate_project_v1(jsonb,uuid)'] LOOP
+    'idealab_private.get_own_project_requests_v1()',
+    'public.get_projects_v1(text,text,timestamptz,uuid)','public.get_project_v1(uuid)','public.get_own_project_requests_v1()',
+    'public.mutate_project_v1(jsonb,uuid)','public.mutate_project_v1(jsonb,uuid,bigint)',
+    'public.mutate_project_for_account_v1(jsonb,uuid,bigint,uuid)'] LOOP
     ASSERT NOT has_function_privilege('anon',f,'EXECUTE'),'anon RPC denied';
     ASSERT NOT has_function_privilege('service_role',f,'EXECUTE'),'service RPC denied';
     ASSERT has_function_privilege('authenticated',f,'EXECUTE'),'member RPC guarded inside';
     ASSERT (SELECT proconfig=ARRAY['search_path=""']::text[] FROM pg_proc WHERE oid=f::regprocedure),'empty search path';
   END LOOP;
-  FOREACH f IN ARRAY ARRAY['idealab_private.project_applicant_ready_v1(uuid)','idealab_private.project_card_v1(uuid)'] LOOP
+  FOREACH f IN ARRAY ARRAY['idealab_private.project_applicant_ready_v1(uuid)','idealab_private.project_card_v1(uuid)',
+    'idealab_private.mutate_project_v1(jsonb,uuid)'] LOOP
     ASSERT NOT has_function_privilege('authenticated',f,'EXECUTE') AND NOT has_function_privilege('anon',f,'EXECUTE') AND NOT has_function_privilege('service_role',f,'EXECUTE'),'internal helper not API callable';
   END LOOP;
-  FOREACH f IN ARRAY ARRAY['public.get_projects_v1(text,text,timestamptz,uuid)','public.get_project_v1(uuid)','public.get_own_project_requests_v1()','public.mutate_project_v1(jsonb,uuid)'] LOOP
+  FOREACH f IN ARRAY ARRAY['public.get_projects_v1(text,text,timestamptz,uuid)','public.get_project_v1(uuid)','public.get_own_project_requests_v1()',
+    'public.mutate_project_v1(jsonb,uuid)','public.mutate_project_v1(jsonb,uuid,bigint)',
+    'public.mutate_project_for_account_v1(jsonb,uuid,bigint,uuid)'] LOOP
     ASSERT (SELECT NOT prosecdef FROM pg_proc WHERE oid=f::regprocedure),'public wrappers are invoker';
   END LOOP;
   FOREACH f IN ARRAY ARRAY['idealab_private.get_projects_v1(text,text,timestamptz,uuid)',
     'idealab_private.get_project_v1(uuid)','idealab_private.get_own_project_requests_v1()',
     'idealab_private.project_applicant_ready_v1(uuid)','public.get_projects_v1(text,text,timestamptz,uuid)',
-    'public.get_project_v1(uuid)','public.get_own_project_requests_v1()'] LOOP
+    'public.get_project_v1(uuid)','public.get_own_project_requests_v1()',
+    'idealab_private.mutate_project_v1(jsonb,uuid)','idealab_private.mutate_project_guard_v1(jsonb,uuid,bigint)',
+    'public.mutate_project_v1(jsonb,uuid)','public.mutate_project_v1(jsonb,uuid,bigint)',
+    'public.mutate_project_for_account_v1(jsonb,uuid,bigint,uuid)'] LOOP
     ASSERT (SELECT provolatile='v' FROM pg_proc WHERE oid=f::regprocedure),
       'ban- and profile-lock guarded reads use current transaction snapshots';
   END LOOP;

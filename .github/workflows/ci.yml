@@ -142,6 +142,8 @@ jobs:
         run: node scripts/db-runtime.mjs --lab-presence
       - name: Rehearse project admission, banned-account denial and profile-revocation concurrency
         run: node scripts/db-runtime.mjs --project-admission
+      - name: Rehearse project-create recovery, account binding and two-session concurrency
+        run: npm run test:project-create-db
       - name: Rehearse private event drafts and concurrent publication
         run: node scripts/db-runtime.mjs --event-drafts
       - name: Retain sanitized SQL evidence

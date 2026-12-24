@@ -5,7 +5,7 @@
 -- No Auth identities, managed policies, roles or Auth grants are created/changed.
 --
 -- Fidelity: the first 19 columns/defaults/nullability and six existing constraints
--- reproduce docs/research/shared-profile-catalog-2026-10-21.json. The seventh
+-- reproduce kb/research/shared-profile-catalog-2026-10-21.json. The seventh
 -- constraint fk_users_club is deliberately OMITTED: public.clubs and the rest of
 -- the operational schema are absent. club_id stays nullable uuid. No club fixture,
 -- backfill, operational tables or production migration parity is claimed. The

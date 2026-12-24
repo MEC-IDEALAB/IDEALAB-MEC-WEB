@@ -45,7 +45,8 @@ test('archived validation create APIs retain the RPC signatures used by the webs
 
 test('website project-create adapter calls the archived names with the reviewed argument keys', () => {
   assert.match(websiteActions, /client\.rpc\('get_own_project_create_intent_v1'\)/);
-  assert.match(websiteActions, /client\.rpc\('mutate_project_for_account_v1',\s*\{p_command:command,p_command_id:commandId,p_create_generation:generation,p_expected_user_id:expectedUserId\}\)/);
+  assert.match(websiteActions, /projectMutationRpc\(input,\s*input\.kind==='create'\?createGeneration:null,\s*member\.user\.id\)/);
+  assert.match(websiteActions, /client\.rpc\(mutation\.name,\s*mutation\.args\)/);
   assert.match(websiteActions, /client\.rpc\('get_own_project_create_receipt_v1',\s*\{p_command_id:commandId\}\)/);
   assert.match(websiteActions, /client\.rpc\('ack_own_project_create_v1',\s*\{p_command_id:commandId\}\)/);
 });

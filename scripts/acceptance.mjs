@@ -277,11 +277,14 @@ try {
   assert.equal(previewPosts,0,'Preview must not send a project action');
   await projectRaceContext.close();
   const markerPreviewContext=await browser.newContext();
-  await markerPreviewContext.addInitScript(()=>localStorage.setItem('idealab-mec:preview-project-create:v1:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222','1'));
+  await markerPreviewContext.addInitScript(()=>{
+    localStorage.setItem('idealab-mec:preview-project-create:v1:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222','1');
+    Object.defineProperty(window,'indexedDB',{value:{open(){throw new Error('storage denied');}},configurable:true});
+  });
   const markerPreview=await markerPreviewContext.newPage();let markerPosts=0;
   markerPreview.on('request',request=>{if(request.method()==='POST')markerPosts++;});
   await markerPreview.goto(base+'/design/project-create');
-  await markerPreview.getByRole('button',{name:/Check saved submission/}).click();
+  await markerPreview.getByRole('button',{name:/Review saved project/}).click();
   await markerPreview.getByText('Design preview only. No submission was checked.').waitFor();
   assert.equal(markerPosts,0,'Preview recovery must not call a server action');
   await markerPreviewContext.close();

@@ -1,0 +1,68 @@
+{
+  "format_version": 1,
+  "status": "proposed-not-applied",
+  "environment": "isolated-validation-only",
+  "project_ref": "gvvqlfachzbufstzoiwi",
+  "baseline": {
+    "ledger_file": "supabase/validation/ledger/project-create-applied.json",
+    "observed_on": "2026-11-01",
+    "last_archived_version": "20261030235730",
+    "fresh_read_required_before_application": true
+  },
+  "migrations": [
+    {
+      "version": "20261031103000",
+      "name": "isolated_project_create_intent_v1",
+      "file": "supabase/validation/20261031103000_isolated_project_create_intent_v1.sql",
+      "utf8_bytes": 22810,
+      "sha256": "7fc64d8b10afe7b15ac2e5f97998992cfeafefc2ab4195e901c72b453f866851"
+    },
+    {
+      "version": "20261031114500",
+      "name": "isolated_project_create_intent_fk_index_v1",
+      "file": "supabase/validation/20261031114500_isolated_project_create_intent_fk_index_v1.sql",
+      "utf8_bytes": 1483,
+      "sha256": "4f71f244d266402cd0711d861e6e42c8cc995ba4881cc280a47a9174bceba528"
+    },
+    {
+      "version": "20261031133000",
+      "name": "isolated_project_create_generation_v1",
+      "file": "supabase/validation/20261031133000_isolated_project_create_generation_v1.sql",
+      "utf8_bytes": 11295,
+      "sha256": "d5bfebd2c87cdac2d4e31f233656b43de0535b616634d8d53fd753e0e5be7acb"
+    },
+    {
+      "version": "20261031140000",
+      "name": "isolated_project_create_write_gate_v1",
+      "file": "supabase/validation/20261031140000_isolated_project_create_write_gate_v1.sql",
+      "utf8_bytes": 14138,
+      "sha256": "3724b18e68e006f9aa2cb7c8a085726e782ec7000e186556b1a3447cf4251041"
+    },
+    {
+      "version": "20261031153000",
+      "name": "isolated_project_create_expected_actor_v1",
+      "file": "supabase/validation/20261031153000_isolated_project_create_expected_actor_v1.sql",
+      "utf8_bytes": 1719,
+      "sha256": "d6e4a7dddfaafabc1bb932364b22b433fd67f213cb765503c418b36f669f5799"
+    },
+    {
+      "version": "20261031170000",
+      "name": "isolated_project_account_bound_mutation_v1",
+      "file": "supabase/validation/20261031170000_isolated_project_account_bound_mutation_v1.sql",
+      "utf8_bytes": 1619,
+      "sha256": "65a1fc40ac62ce9488bc6701b57e08e85d515857d985c8c73b70b08de1e7d0aa"
+    }
+  ],
+  "tests": [
+    {
+      "file": "supabase/tests/database/mec_project_create_intent.test.sql",
+      "utf8_bytes": 29795,
+      "sha256": "b96a9a36f746fc596e43e14707782f260b0e59e4f6fd8f225693f36317cddea7"
+    },
+    {
+      "file": "supabase/tests/database/mec_project_expected_account_mutation.test.sql",
+      "utf8_bytes": 2428,
+      "sha256": "b1920e4fa54d8b1bc5d287be6a1e921f9ce9bb217018021ab71906997c75d3b0"
+    }
+  ]
+}

@@ -12,6 +12,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { checkStaffScopeConcurrency } from './staff-scope-concurrency.mjs';
 import { checkEventDraftConcurrency } from './event-drafts-concurrency.mjs';
 import { checkProjectAdmissionConcurrency } from './project-admission-concurrency.mjs';
+import { checkProjectCreateIntentConcurrency } from './project-create-intent-concurrency.mjs';
+import { loadVerifiedProjectCreateSources } from './check-project-create-source.mjs';
 import { compareProfileEcosystem } from './profile-ecosystem-parity.mjs';
 import { compareSharedProfileFunctions } from './shared-profile-function-parity.mjs';
 import { rehearsePreprofileMetadata, verifyPreprofileDelimiterRegression } from './preprofile-metadata-rehearsal.mjs';
@@ -19,9 +21,28 @@ import { rehearseSharedFkIndexes } from './shared-fk-index-rehearsal.mjs';
 
 const execute = promisify(execFile);
 assert.equal(Number(process.versions.node.split('.')[0]), 24, 'Use the project\'s Node 24 runtime.');
-const rehearsalModes = ['--maker-publication', '--shared-fk-indexes', '--recovery-consumption', '--preprofile-metadata-rehearsal', '--shared-profile-function-parity', '--default-acl-probe', '--profile-ecosystem-parity', '--project-admission', '--shared-ledger-replay', '--restore-drill', '--staff-scope', '--staff-scope-shared', '--lab-presence', '--event-drafts', '--lab-opening'].filter(mode => process.argv.includes(mode));
+const rehearsalModes = ['--maker-publication', '--shared-fk-indexes', '--recovery-consumption', '--preprofile-metadata-rehearsal', '--shared-profile-function-parity', '--default-acl-probe', '--profile-ecosystem-parity', '--project-admission', '--project-create-intent', '--shared-ledger-replay', '--restore-drill', '--staff-scope', '--staff-scope-shared', '--lab-presence', '--event-drafts', '--lab-opening'].filter(mode => process.argv.includes(mode));
 assert(rehearsalModes.length <= 1, 'Run each schema rehearsal in its own disposable cluster.');
 const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
+let cachedAppRoot;
+async function getAppRoot() {
+  if (cachedAppRoot) return cachedAppRoot;
+  const configured = process.env.IDEALAB_APP_ROOT;
+  if (configured) assert(isAbsolute(configured), 'IDEALAB_APP_ROOT must be an absolute path.');
+  const candidates = [configured,
+    resolve(project, 'idealab-app'), resolve(project, 'Grow'),
+    resolve(project, '../idealab-app'), resolve(project, '../../idealab-app'), resolve(project, '../../../idealab-app'),
+    resolve(project, '../Grow'), resolve(project, '../../Grow'), resolve(project, '../../../Grow')].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      const full = await realpath(candidate);
+      await access(join(full, 'supabase/tests/shared_profile_contract_v1_fixture.sql'));
+      cachedAppRoot = full;
+      return full;
+    } catch { /* Try the next explicit app/workspace location. */ }
+  }
+  throw new Error('Set IDEALAB_APP_ROOT to the IDEALAB App workspace containing its Supabase contract fixture.');
+}
 
 // Exercises Lab close/open serialization only inside db-runtime's disposable
 // cluster. The IDs refer only to synthetic shared-profile fixtures.
@@ -321,7 +342,7 @@ try {
   if (process.argv.includes('--maker-publication')) {
     stage = 'maker-publication';
     assert.equal(Number(identity.version.split('.')[0]), 17, 'Maker profile rehearsal requires PostgreSQL 17.');
-    const grow = await realpath(resolve(project, '../Grow'));
+    const grow = await getAppRoot();
     const [fixture, migration, staffCandidate, makerCandidate, test, rollback] = await Promise.all([
       readFile(join(grow, 'supabase/tests/shared_profile_contract_v1_fixture.sql'), 'utf8'),
       readFile(join(grow, 'supabase/migrations/20261102130200_shared_profile_contract_v1.sql'), 'utf8'),
@@ -490,13 +511,13 @@ try {
   if (process.argv.includes('--preprofile-metadata-rehearsal')) {
     stage = 'preprofile-metadata-rehearsal';
     assert.equal(Number(identity.version.split('.')[0]), 17, 'Preprofile metadata rehearsal requires PostgreSQL 17.');
-    const grow = await realpath(resolve(project, '../Grow'));
+    const grow = await getAppRoot();
     const [fixture, migration, rollback, rollbackChecks, catalogText] = await Promise.all([
       readFile(join(grow, 'supabase/tests/shared_profile_contract_v1_fixture.sql'), 'utf8'),
       readFile(join(grow, 'supabase/migrations/20261102130200_shared_profile_contract_v1.sql'), 'utf8'),
       readFile(join(grow, 'supabase/candidates/shared_profile_contract_v1_rollback.sql'), 'utf8'),
       readFile(join(grow, 'supabase/tests/shared_profile_contract_v1_rollback_checks.sql'), 'utf8'),
-      readFile(join(project, 'docs/research/shared-preprofile-metadata-2026-11-04.json'), 'utf8'),
+      readFile(join(project, 'kb/research/shared-preprofile-metadata-2026-11-04.json'), 'utf8'),
     ]);
     const sources = { fixture, migration, rollback, rollbackChecks, catalogText };
     summary.preprofileDelimiterRegression = await verifyPreprofileDelimiterRegression(sql, sources);
@@ -514,11 +535,11 @@ try {
   if (process.argv.includes('--shared-profile-function-parity')) {
     stage = 'shared-profile-function-parity';
     assert.equal(Number(identity.version.split('.')[0]), 17, 'The shared profile function comparison requires PostgreSQL 17.');
-    const grow = await realpath(resolve(project, '../Grow'));
+    const grow = await getAppRoot();
     const [fixture, migration, catalogText] = await Promise.all([
       readFile(join(grow, 'supabase/tests/shared_profile_contract_v1_fixture.sql'), 'utf8'),
       readFile(join(grow, 'supabase/migrations/20261102130200_shared_profile_contract_v1.sql'), 'utf8'),
-      readFile(join(project, 'docs/research/shared-function-fingerprints-2026-11-04.json'), 'utf8'),
+      readFile(join(project, 'kb/research/shared-function-fingerprints-2026-11-04.json'), 'utf8'),
     ]);
     summary.sharedProfileFunctions = await compareSharedProfileFunctions(sql, fixture, migration, catalogText);
     const growRevision = await execute('git', ['-C', grow, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
@@ -620,12 +641,13 @@ try {
   }
   if (process.argv.includes('--profile-ecosystem-parity')) {
     stage = 'profile-ecosystem-parity';
+    const appRoot = await getAppRoot();
     const [source, catalogText, structuralText, authorizationText] = await Promise.all([
-      '../../Grow/supabase/migrations/003_profile_ecosystem.sql',
-      '../docs/research/shared-public-catalog-2026-11-04.json',
-      '../docs/research/shared-structural-fingerprints-2026-11-04.json',
-      '../docs/research/profile-authorization-catalog-2026-11-04.json',
-    ].map(path => readFile(new URL(path, import.meta.url), 'utf8')));
+      readFile(join(appRoot, 'supabase/migrations/003_profile_ecosystem.sql'), 'utf8'),
+      readFile(new URL('../kb/research/shared-public-catalog-2026-11-04.json', import.meta.url), 'utf8'),
+      readFile(new URL('../kb/research/shared-structural-fingerprints-2026-11-04.json', import.meta.url), 'utf8'),
+      readFile(new URL('../kb/research/profile-authorization-catalog-2026-11-04.json', import.meta.url), 'utf8'),
+    ]);
     summary.profileEcosystem = await compareProfileEcosystem(sql, source, catalogText, structuralText, authorizationText);
     assert.equal((await sql("SELECT to_regclass('public.user_profiles') IS NULL AND to_regclass('auth.users') IS NULL")).stdout.trim(), 't');
     summary.scope = 'Disposable PG16+ metadata comparison of exact Grow migration 003 against captured profile catalog. No live database or member rows accessed. A completed comparison is not schema parity or shared compatibility.';
@@ -635,11 +657,12 @@ try {
   }
   if (process.argv.includes('--shared-ledger-replay')) {
     stage = 'shared-ledger-replay';
+    const appRoot = await getAppRoot();
     const migrations = await Promise.all([
-      '../docs/research/shared-ledger-20260503073726.sql',
-      '../docs/research/shared-ledger-20260503073744.sql',
-      '../../Grow/supabase/migrations/20261102083307_shared_access_hardening_v1.sql',
-    ].map(path => readFile(new URL(path, import.meta.url), 'utf8')));
+      readFile(new URL('../kb/research/shared-ledger-20260503073726.sql', import.meta.url), 'utf8'),
+      readFile(new URL('../kb/research/shared-ledger-20260503073744.sql', import.meta.url), 'utf8'),
+      readFile(join(appRoot, 'supabase/migrations/20261102083307_shared_access_hardening_v1.sql'), 'utf8'),
+    ]);
     // Minimal local stand-ins for Supabase-managed objects used by the May DDL.
     await sql(`
       CREATE SCHEMA auth;
@@ -657,9 +680,9 @@ try {
     summary.checks.mayLedgerReplay = true;
     summary.checks.novemberPreflightRefusedIncompleteBaseline = true;
     const catalog = JSON.parse(await readFile(new URL(
-      '../docs/research/shared-public-catalog-2026-11-04.json', import.meta.url), 'utf8'));
+      '../kb/research/shared-public-catalog-2026-11-04.json', import.meta.url), 'utf8'));
     const structural = JSON.parse(await readFile(new URL(
-      '../docs/research/shared-structural-fingerprints-2026-11-04.json', import.meta.url), 'utf8'));
+      '../kb/research/shared-structural-fingerprints-2026-11-04.json', import.meta.url), 'utf8'));
     const readShape = async () => JSON.parse((await sql(`
       SELECT json_build_object(
         'tables', (SELECT json_agg(t ORDER BY relation) FROM (
@@ -706,7 +729,7 @@ try {
       policies: differences(raw.policies.filter(row => row.tablename === name), catalog.policies.filter(row => row.tablename === name)),
       fingerprints: differences(rawFingerprints.filter(row => row.table_name === name), capturedFingerprints.filter(row => row.table_name === name)),
     }]));
-    const rc43Source = await readFile(new URL('../../Grow/supabase/migrations/rc43_backend_authority.sql', import.meta.url), 'utf8');
+    const rc43Source = await readFile(join(appRoot, 'supabase/migrations/rc43_backend_authority.sql'), 'utf8');
     const rc43 = JSON.parse((await sql(`
       BEGIN;
       CREATE ROLE anon NOLOGIN;
@@ -965,14 +988,15 @@ try {
   }
   if (process.argv.includes('--project-admission')) {
     stage = 'project-admission';
+    const appRoot = await getAppRoot();
     const sources = await Promise.all([
-      '../../Grow/supabase/tests/shared_profile_contract_v1_fixture.sql',
-      '../../Grow/supabase/candidates/shared_profile_contract_v1.sql',
-      '../../Grow/supabase/tests/shared_profile_contract_v1_behavior_checks.sql',
-      '../supabase/validation/mec_lab_opening_candidate.sql',
-      '../supabase/validation/mec_projects_candidate.sql',
-      '../supabase/tests/database/mec_projects_catalog.test.sql',
-    ].map(path => readFile(new URL(path, import.meta.url), 'utf8')));
+      readFile(join(appRoot, 'supabase/tests/shared_profile_contract_v1_fixture.sql'), 'utf8'),
+      readFile(join(appRoot, 'supabase/candidates/shared_profile_contract_v1.sql'), 'utf8'),
+      readFile(join(appRoot, 'supabase/tests/shared_profile_contract_v1_behavior_checks.sql'), 'utf8'),
+      readFile(new URL('../supabase/validation/mec_lab_opening_candidate.sql', import.meta.url), 'utf8'),
+      readFile(new URL('../supabase/validation/mec_projects_candidate.sql', import.meta.url), 'utf8'),
+      readFile(new URL('../supabase/tests/database/mec_projects_catalog.test.sql', import.meta.url), 'utf8'),
+    ]);
     const result = await sql([
       'BEGIN; SET LOCAL plpgsql.check_asserts = on;',
       ...sources.slice(0, 3),
@@ -1061,10 +1085,65 @@ try {
     summary.checks.profileRevocationSerializedWithProjectMutation = true;
     summary.checks.bannedMemberProjectReadsDenied = true;
   }
+  if (process.argv.includes('--project-create-intent')) {
+    stage = 'project-create-intent';
+    summary.scope = 'Disposable PostgreSQL 17 only. Project SQL uses synthetic shared-profile/Auth identities; no live Supabase service or database is contacted.';
+    assert.equal(Number(identity.version.split('.')[0]), 17, 'Project create candidate rehearsal requires PostgreSQL 17.');
+    const appRoot = await getAppRoot();
+    const [profileFixture, profileCandidate, profileChecks, labOpening, projectsBaseline,
+      catalogTest, transitionsTest, candidate] = await Promise.all([
+      readFile(join(appRoot, 'supabase/tests/shared_profile_contract_v1_fixture.sql'), 'utf8'),
+      readFile(join(appRoot, 'supabase/candidates/shared_profile_contract_v1.sql'), 'utf8'),
+      readFile(join(appRoot, 'supabase/tests/shared_profile_contract_v1_behavior_checks.sql'), 'utf8'),
+      readFile(new URL('../supabase/validation/mec_lab_opening_candidate.sql', import.meta.url), 'utf8'),
+      readFile(new URL('../supabase/validation/mec_projects_candidate.sql', import.meta.url), 'utf8'),
+      readFile(new URL('../supabase/tests/database/mec_projects_catalog.test.sql', import.meta.url), 'utf8'),
+      readFile(new URL('../supabase/tests/database/mec_projects_transitions.test.sql', import.meta.url), 'utf8'),
+      loadVerifiedProjectCreateSources(project),
+    ]);
+    summary.sources = {
+      candidateStatus: candidate.manifest.status,
+      candidateProjectRef: candidate.manifest.project_ref,
+      archivedLastVersion: candidate.manifest.baseline.last_archived_version,
+      candidateVersions: candidate.manifest.migrations.map(migration => migration.version),
+      appFixtureRoot: relative(project, appRoot),
+    };
+    stage = 'project-create-intent-install';
+    const install = [
+      "BEGIN; SET LOCAL statement_timeout='30s'; SET LOCAL lock_timeout='5s'; SET LOCAL plpgsql.check_asserts=on;",
+      profileFixture,
+      profileCandidate,
+      profileChecks,
+      'ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until timestamptz;',
+      labOpening,
+      projectsBaseline,
+      ...candidate.migrations,
+      "INSERT INTO idealab_private.lab_opening_permissions_v1(user_id,duty_label,grant_reason,is_active)",
+      "VALUES ('00000000-0000-4000-8000-000000000007','Synthetic project owner','Disposable project-create validation',true);",
+      'COMMIT;',
+    ].join('\n');
+    await sql(install);
+    stage = 'project-create-intent-catalog';
+    await sql(['BEGIN;', catalogTest, 'ROLLBACK;'].join('\n'));
+    summary.checks.projectCatalogAcl = true;
+    stage = 'project-create-intent-recovery';
+    await sql(candidate.tests[0]);
+    summary.checks.projectCreateIntentRecovery = true;
+    stage = 'project-create-intent-account-binding';
+    await sql(candidate.tests[1]);
+    summary.checks.expectedAccountMutation = true;
+    stage = 'project-create-intent-transitions';
+    await sql(transitionsTest);
+    summary.checks.projectTransitionsAndPagination = true;
+    stage = 'project-create-intent-concurrency';
+    await checkProjectCreateIntentConcurrency(sql);
+    summary.checks.projectCreateCandidateFingerprints = true;
+    summary.checks.projectCreateTwoSessionRace = true;
+  }
   if (process.argv.includes('--lab-opening')) {
     stage = 'lab-opening-rehearsal';
     assert.equal(Number(identity.version.split('.')[0]), 17, 'Shared profile fixtures require PostgreSQL 17.');
-    const grow = await realpath(resolve(project, '../Grow'));
+    const grow = await getAppRoot();
     const sources = await Promise.all([
       readFile(join(grow, 'supabase/tests/shared_profile_contract_v1_fixture.sql'), 'utf8'),
       readFile(join(grow, 'supabase/candidates/shared_profile_contract_v1.sql'), 'utf8'),
@@ -1102,7 +1181,7 @@ try {
   if (process.argv.includes('--staff-scope-shared')) {
     stage = 'staff-scope-rehearsal';
     assert.equal(Number(identity.version.split('.')[0]), 17, 'The shared profile fixture requires PostgreSQL 17.');
-    const grow = await realpath(resolve(project, '../Grow'));
+    const grow = await getAppRoot();
     const sharedFixture = await readFile(join(grow, 'supabase/tests/shared_profile_contract_v1_fixture.sql'), 'utf8');
     const sharedProfile = await readFile(join(grow, 'supabase/candidates/shared_profile_contract_v1.sql'), 'utf8');
     const sources = await Promise.all([
@@ -1201,7 +1280,7 @@ try {
   // sensitive process context. This harness handles only its synthetic cluster.
   failure = error instanceof assert.AssertionError ? error.message : 'Native runtime probe failed; no application or shared database was changed.';
   summary.failure = { stage, code: error.code ?? null, signal: error.signal ?? null };
-  if (stage === 'identity' || stage === 'maker-publication' || stage === 'shared-fk-indexes' || stage === 'staff-scope-rehearsal' || stage === 'project-admission' || stage === 'lab-opening-rehearsal' || stage === 'recovery-consumption') summary.failure.diagnostic = String(error.stderr ?? '').replaceAll(password, '[redacted]').replaceAll(username, '[scratch-user]').trim().slice(-1500);
+  if (stage === 'identity' || stage === 'maker-publication' || stage === 'shared-fk-indexes' || stage === 'staff-scope-rehearsal' || stage === 'project-admission' || stage.startsWith('project-create-intent') || stage === 'lab-opening-rehearsal' || stage === 'recovery-consumption') summary.failure.diagnostic = String(error.stderr ?? '').replaceAll(password, '[redacted]').replaceAll(username, '[scratch-user]').trim().slice(-1500);
 } finally {
   try {
     assert.equal(await realpath(clusterRoot), clusterReal);

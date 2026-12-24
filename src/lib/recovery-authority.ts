@@ -145,18 +145,24 @@ export async function inspectMemberSessionScope(
   if (typeof expectedAccountId !== 'string' || !uuid.test(expectedAccountId)) return null;
 
   try {
-    const claimsResult = await client.auth.getClaims();
-    if (claimsResult?.error !== null) return null;
-    const checkedAt = now();
-    const observation = observeSessionClaims(claimsResult.data?.claims, checkedAt);
-    if (!observation || observation.accountId !== expectedAccountId || observation.expiresAt <= checkedAt) return null;
+    const firstResult = await client.auth.getClaims();
+    if (firstResult?.error !== null) return null;
+    const first = observeSessionClaims(firstResult.data?.claims, now());
+    if (!first || first.accountId !== expectedAccountId) return null;
 
     const identity = await client.auth.getUser();
     if (identity?.error !== null) return null;
     const currentUser = record(identity.data?.user);
     if (!currentUser || own(currentUser, 'id') !== expectedAccountId) return null;
 
-    return observation.recoveryAt === undefined ? 'normal' : 'recovery';
+    const lastResult = await client.auth.getClaims();
+    if (lastResult?.error !== null) return null;
+    const checkedAt = now();
+    const last = observeSessionClaims(lastResult.data?.claims, checkedAt);
+    if (!last || last.accountId !== expectedAccountId || last.sessionId !== first.sessionId
+      || last.recoveryAt !== first.recoveryAt || last.expiresAt <= checkedAt) return null;
+
+    return last.recoveryAt === undefined ? 'normal' : 'recovery';
   } catch {
     return null;
   }

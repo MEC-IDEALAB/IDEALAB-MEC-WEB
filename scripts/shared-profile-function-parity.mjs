@@ -55,7 +55,7 @@ export async function compareSharedProfileFunctions(sql, fixture, migration, cat
     sources: {
       fixture: { path: 'Grow/supabase/tests/shared_profile_contract_v1_fixture.sql', sha256: hash(fixture) },
       migration: { path: 'Grow/supabase/migrations/20261102130200_shared_profile_contract_v1.sql', sha256: hash(migration) },
-      catalog: { path: 'docs/research/shared-function-fingerprints-2026-11-04.json', sha256: hash(catalogText) },
+      catalog: { path: 'kb/research/shared-function-fingerprints-2026-11-04.json', sha256: hash(catalogText) },
     },
     capturedCount: captured.length, localCount: local.length, capturedMetadataMatch, differences,
     limits: 'Synthetic PostgreSQL fixture plus exact canonical migration only. Comparison covers precisely ten idealab_private profile functions and three public own-profile wrappers. Synthetic get_user_role/set_updated_at are excluded. Matching descriptors/hashes is not complete live-schema parity, deployment provenance, Supabase Auth/API acceptance, Flutter compatibility or production readiness.',

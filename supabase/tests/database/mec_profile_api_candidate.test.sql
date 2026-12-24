@@ -1,5 +1,5 @@
 -- VALIDATION-ONLY structural/negative suite; not production acceptance.
--- Rollback-only execution evidence is recorded under docs/backend-readiness.md.
+-- Rollback-only execution evidence is recorded under kb/backend-readiness.md.
 -- Run only after independent review in the approved isolated project. This
 -- structural/negative suite needs no Auth identity and does not prove sign-in.
 -- The separate real-identity suite requires an owner-approved verified account.

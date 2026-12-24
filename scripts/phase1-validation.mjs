@@ -31,7 +31,7 @@ for (const name of suites) {
   report.suites.push({ name, command: 'node '+path, ...result });
   console.log(name+': exit '+result.exitCode);
 }
-const directory = new URL('../docs/research/', import.meta.url);
+const directory = new URL('../kb/research/', import.meta.url);
 await mkdir(directory, {recursive:true});
 await writeFile(new URL('phase1-validation-2026-11-06.json', directory), JSON.stringify(report,null,2)+'\n');
 assert(report.suites.every(s => s.exitCode===0), 'All requested suites must pass.');

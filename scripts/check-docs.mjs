@@ -10,7 +10,7 @@ async function visit(directory) {
     else if (entry.name.endsWith('.md')) files.push(path);
   }
 }
-await visit(resolve('docs'));
+await visit(resolve('kb'));
 const errors = [];
 let checked = 0;
 for (const file of files) {

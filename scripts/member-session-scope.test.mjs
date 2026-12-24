@@ -68,3 +68,41 @@ test('expired, malformed, ambiguous, or unverified session observations fail clo
   assert.equal(await inspectMemberSessionScope(clientFor(token(ordinary), { claimsError: new Error('unavailable') }), { id: accountId }, now), null);
   assert.equal(await inspectMemberSessionScope(clientFor(token(ordinary), { userError: new Error('unavailable') }), { id: accountId }, now), null);
 });
+
+test('a session switch during scope verification fails closed', async () => {
+  const first = token([{ method: 'recovery', timestamp: now - 120 }]);
+  const switched = token([{ method: 'password', timestamp: now - 80 }], {
+    session_id: '33333333-3333-4333-8333-333333333333',
+  });
+  let reads = 0;
+  const client = {
+    auth: {
+      async getClaims() {
+        reads += 1;
+        return { data: { claims: reads === 1 ? first : switched }, error: null };
+      },
+      async getUser() { return { data: { user: { id: accountId } }, error: null }; },
+    },
+  };
+
+  assert.equal(await inspectMemberSessionScope(client, { id: accountId }, now), null);
+  assert.equal(reads, 2);
+});
+
+test('a recovery marker change during scope verification fails closed', async () => {
+  const first = token([{ method: 'recovery', timestamp: now - 120 }]);
+  const switched = token([{ method: 'password', timestamp: now - 80 }]);
+  let reads = 0;
+  const client = {
+    auth: {
+      async getClaims() {
+        reads += 1;
+        return { data: { claims: reads === 1 ? first : switched }, error: null };
+      },
+      async getUser() { return { data: { user: { id: accountId } }, error: null }; },
+    },
+  };
+
+  assert.equal(await inspectMemberSessionScope(client, { id: accountId }, now), null);
+  assert.equal(reads, 2);
+});

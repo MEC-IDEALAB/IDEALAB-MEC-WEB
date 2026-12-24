@@ -12,8 +12,17 @@ import { promisify } from 'node:util';
 const execute = promisify(execFile);
 assert.equal(Number(process.versions.node.split('.')[0]), 24, 'Use the project\'s Node 24 runtime.');
 const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
-const grow = await realpath(process.env.IDEALAB_GROW_ROOT ?? resolve(project, '../Grow'));
-assert.equal(grow, await realpath(resolve(project, '../Grow')), 'Only the sibling Grow candidate is accepted.');
+const configuredAppRoot = process.env.IDEALAB_APP_ROOT ?? process.env.IDEALAB_GROW_ROOT;
+if (configuredAppRoot) assert(isAbsolute(configuredAppRoot), 'IDEALAB_APP_ROOT must be an absolute path.');
+const appRootCandidates = [resolve(project, '../idealab-app'), resolve(project, '../../idealab-app'),
+  resolve(project, '../../Grow'), resolve(project, '../Grow')];
+const allowedAppRoots = [];
+for (const candidate of appRootCandidates) {
+  try { allowedAppRoots.push(await realpath(candidate)); }
+  catch { /* A workspace may use either the IDEALAB name or the legacy checkout name. */ }
+}
+const grow = await realpath(configuredAppRoot ?? allowedAppRoots[0] ?? appRootCandidates[1]);
+assert(allowedAppRoots.includes(grow), 'Only a sibling idealab-app or legacy Grow candidate is accepted.');
 const fixedFiles = [
   'supabase/tests/shared_profile_contract_v1_fixture.sql',
   'supabase/candidates/shared_profile_contract_v1.sql',

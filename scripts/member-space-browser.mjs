@@ -489,6 +489,10 @@ try {
   await nextEvent.click();
   assert.equal(await eventPage.evaluate(() => window.__lastEventScrollBehavior), 'auto', 'reduced motion disables animated event scrolling');
   await eventPage.waitForFunction(() => document.querySelector('.event-programme-list--carousel').scrollLeft > 0);
+  await eventPage.waitForFunction(() => {
+    const button = document.querySelector('[aria-label="Previous upcoming event"]');
+    return button instanceof HTMLButtonElement && !button.disabled;
+  });
   assert.equal(await previousEvent.isEnabled(), true, 'previous becomes available after moving forward');
   await nextEvent.click();
   await eventPage.waitForFunction(() => document.querySelector('[aria-label="Next upcoming event"]').disabled);

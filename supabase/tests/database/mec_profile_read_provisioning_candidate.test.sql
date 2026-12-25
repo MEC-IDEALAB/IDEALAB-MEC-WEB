@@ -18,7 +18,7 @@ SELECT is((SELECT count(*)::integer FROM pg_attribute
            WHERE attrelid = 'public.users'::regclass AND attnum > 0 AND NOT attisdropped),
           24, 'the table has nineteen observed columns plus five approved additions');
 -- Compile-time metadata fixtures copied from the sanitized source catalog:
--- docs/research/shared-profile-catalog-2026-10-21.json (2026-10-21 04:00:53 UTC).
+-- kb/research/shared-profile-catalog-2026-10-21.json (2026-10-21 04:00:53 UTC).
 -- These contain no account records. Ordered JSON preserves the nineteen-column
 -- source order. Defaults/constraint definitions are compared after whitespace
 -- normalization; these particular quoted literals contain no whitespace.

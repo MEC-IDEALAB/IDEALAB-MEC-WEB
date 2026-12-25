@@ -1,13 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildProjectCommand, confirmedProjectCreateReceipt, parseProjectAction } from '../src/features/projects/project-command.ts';
+import { assessProjectCreateJournal, buildProjectCommand, confirmedProjectCreateReceipt, distinctProjectCommandId, parseProjectAction, parseProjectCreateAcknowledgement, parseProjectCreateIntentLookup, projectMutationRpc } from '../src/features/projects/project-command.ts';
 import { parseProjectList, parseProjectDetail, parseOwnProjectRequests } from '../src/features/projects/project-contract.ts';
 import { matchesFormAccount } from '../src/lib/form-account.ts';
 import { projectCoreEnabled } from '../src/features/projects/project-config.ts';
-import { createProjectWithIntent,parseProjectCreateIntent,resolveProjectCreateWithIntent } from '../src/features/projects/project-create-intent.ts';
-import { projectCreateRecoveryCopyPlan, projectCreateSessionKey } from '../src/features/projects/project-create-session.ts';
+import { canSendProjectCreate, sameProjectJournalSnapshot } from '../src/features/projects/pending-create.ts';
+import { recoveryNoteActionLabel, recoveryNoteSummary } from '../src/features/projects/project-recovery-copy.ts';
+import { planProjectAccountRecheck } from '../src/features/projects/project-account-recheck.ts';
+import { readFile } from 'node:fs/promises';
 const id='11111111-1111-4111-8111-111111111111', command='22222222-2222-4222-8222-222222222222', time='2026-10-22T10:00:00Z';
-const actor='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',payload={kind:'create',title:'Test project',description:'A bounded idea.',visibility:'private'};
+test('project creation avoids browser reads of its HttpOnly session',async()=>{
+  const component=await readFile(new URL('../src/features/projects/project-create.tsx',import.meta.url),'utf8');
+  const actions=await readFile(new URL('../src/app/app/projects/actions.ts',import.meta.url),'utf8');
+  assert.doesNotMatch(component,/createBrowserClient|auth\.getSession|onAuthStateChange|window\.location\.reload/);
+  assert.match(component,/initialCheck:initialServerCheck\.current,visible:document\.visibilityState==='visible'/);
+  assert.match(component,/const decision=planProjectAccountRecheck\(/);
+  assert.match(component,/if\(decision==='skip'\)return;\s*setChecking\(true\);\s*if\(decision==='defer'\)\{deferredAccountRecheck\.current=true;return;\}/);
+  assert.match(component,/function finishBusy\(\)\{\s*busy\.current=false;[\s\S]*?window\.dispatchEvent\(new Event\('focus'\)\)/);
+  assert.match(component,/if\(current\.status==='account_changed'\)\{account\.current=null;router\.replace\('\/app'\);return;\}/);
+  assert.match(actions,/export async function findUnresolvedProjectCreate\(expectedAccountId:string\):Promise<ProjectCreateIntentLookup\|\{status:'account_changed'\}>/);
+  assert.match(actions,/if\(!matchesExpectedAccountId\(expectedAccountId,member\.user\.id\)\)return \{status:'account_changed'\}/);
+  assert.match(component,/return <div className="project-form" aria-busy=\{checking\|\|sending\}>\s*\{checking\?</);
+});
+test('a resumed busy project page masks details and checks identity when the action settles',()=>{
+  const input={active:true,initialCheck:false,visible:true,inFlight:false,busy:true,deferred:false,lastCheckedAt:1000,now:1200};
+  assert.equal(planProjectAccountRecheck(input),'defer');
+  assert.equal(planProjectAccountRecheck({...input,busy:false,deferred:true}),'check','the deferred identity check bypasses the ordinary debounce');
+  assert.equal(planProjectAccountRecheck({...input,busy:false,deferred:false}),'skip','ordinary duplicate focus events stay throttled');
+  assert.equal(planProjectAccountRecheck({...input,visible:false}),'skip');
+  assert.equal(planProjectAccountRecheck({...input,active:false}),'skip');
+});
+test('project recovery copy uses counts and clear actions without exposing command identifiers',()=>{
+  assert.equal(recoveryNoteSummary(1),'This device has 1 saved project recovery note.');
+  assert.equal(recoveryNoteSummary(3),'This device has 3 saved project recovery notes.');
+  assert.equal(recoveryNoteActionLabel(0,1),'Review saved project');
+  assert.equal(recoveryNoteActionLabel(1,3),'Review saved project 2 of 3');
+  assert.throws(()=>recoveryNoteSummary(0),/count is out of bounds/);
+  assert.throws(()=>recoveryNoteActionLabel(3,3),/position is out of bounds/);
+});
+test('starting a new project after recovery requires a distinct valid command ID',()=>{
+  const next='33333333-3333-4333-8333-333333333333';
+  assert.equal(distinctProjectCommandId(command,next),next);
+  assert.throws(()=>distinctProjectCommandId(command,command),/fresh project command ID/);
+  assert.throws(()=>distinctProjectCommandId([next,command],command),/fresh project command ID/);
+  assert.throws(()=>distinctProjectCommandId(command,'not-a-uuid'),/fresh project command ID/);
+});
+test('reviewed browser journal cleanup requires the same complete row and marker set',()=>{
+  const row={accountId:id,commandId:command,payload:{kind:'create',title:'Idea',description:'Details',visibility:'private'}};
+  const reviewed={status:'conflict',pending:row,markers:[command,'33333333-3333-4333-8333-333333333333']};
+  assert.equal(sameProjectJournalSnapshot(reviewed,{...reviewed,markers:[...reviewed.markers].reverse()}),true);
+  assert.equal(sameProjectJournalSnapshot(reviewed,{...reviewed,pending:{...row,payload:{...row.payload,title:'New idea'}}}),false);
+  assert.equal(sameProjectJournalSnapshot(reviewed,{...reviewed,markers:[command,'44444444-4444-4444-8444-444444444444']}),false);
+  assert.equal(sameProjectJournalSnapshot(reviewed,{status:'marked',markers:reviewed.markers}),false);
+  assert.equal(sameProjectJournalSnapshot(reviewed,{status:'unavailable'}),false);
+});
 const form=(values={kind:'create',title:' Test ',description:' Description ',visibility:'private'})=>{const f=new FormData();f.set('command_id',command);for(const [key,value] of Object.entries(values))f.set(key,value);return f;};
 const card=()=>({id,title:'Test',description:'Description',status:'ideation',visibility:'public',created_at:time,updated_at:time,revision:'1',relation:'none',member_count:1});
 test('project core is explicitly limited to the pinned validation backend',()=>{
@@ -22,118 +68,88 @@ test('project core is explicitly limited to the pinned validation backend',()=>{
     process.env.ACCOUNT_ENVIRONMENT='test';assert.equal(projectCoreEnabled(),false);
   } finally {for(const k of keys){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
 });
-test('project create UI session is isolated by account and preview scope',()=>{
-  assert.equal(projectCreateSessionKey(actor,'validation'),JSON.stringify(['validation',actor]));
-  assert.notEqual(projectCreateSessionKey(actor,'validation'),projectCreateSessionKey(id,'validation'));
-  assert.notEqual(projectCreateSessionKey(actor,'validation'),projectCreateSessionKey(actor,'preview'));
-});
-test('recovery copy keeps in-memory details visible and avoids duplicating identical saved copy',()=>{
-  const same=projectCreateRecoveryCopyPlan(payload,{title:` ${payload.title} `,description:payload.description,visibility:payload.visibility});
-  assert.deepEqual(same,{showSavedCopy:false,showDraft:true,savedCopyMatchesDraft:true});
-  const distinct=projectCreateRecoveryCopyPlan(payload,{title:'Different idea',description:'Unsent details',visibility:'public'});
-  assert.deepEqual(distinct,{showSavedCopy:true,showDraft:true,savedCopyMatchesDraft:false});
-  assert.deepEqual(projectCreateRecoveryCopyPlan(payload,{title:'',description:'',visibility:'private'}),
-    {showSavedCopy:true,showDraft:false,savedCopyMatchesDraft:false});
-});
 test('only exact confirmed project creation receipts resolve',()=>{
   assert.equal(confirmedProjectCreateReceipt({status:'saved',project_id:id}),id);
   for(const value of [null,[],{}, {status:'saved',project_id:'bad'}, {status:'denied',project_id:id}, {status:'saved',project_id:id,title:'private'}]) assert.equal(confirmedProjectCreateReceipt(value),null);
   assert.equal(confirmedProjectCreateReceipt({get status(){throw Error('unexpected');},project_id:id}),null);
 });
-test('project create intent accepts only clear or exact unresolved server state',()=>{
-  assert.deepEqual(parseProjectCreateIntent({status:'clear',generation:'1'}),{status:'clear',generation:'1'});
-  assert.deepEqual(parseProjectCreateIntent({status:'unresolved',command_id:command,payload,project_id:null,generation:'2'}),{status:'unresolved',commandId:command,payload,projectId:null,generation:'2'});
-  assert.deepEqual(parseProjectCreateIntent({status:'unresolved',command_id:command,payload:null,project_id:id,generation:'3'}),{status:'unresolved',commandId:command,payload:null,projectId:id,generation:'3'});
-  for(const value of [null,{}, {status:'clear',generation:0},{status:'clear',generation:'0'},{status:'clear',generation:'9223372036854775808'},
-    {status:'unresolved',command_id:'bad',payload,project_id:null,generation:'1'},
-    {status:'unresolved',command_id:command,payload:{...payload,email:'private'},project_id:null,generation:'1'},
-    {status:'unresolved',command_id:command,payload:{...payload,title:'  bad'},project_id:null,generation:'1'},
-    {status:'unresolved',command_id:command,payload,project_id:'bad',generation:'1'},
-    {status:'unresolved',command_id:command,payload,project_id:null,generation:1},
-    {status:'unavailable',extra:'unexpected'}]) assert.deepEqual(parseProjectCreateIntent(value),{status:'unavailable'});
+test('server create-intent lookup distinguishes clear, recoverable and unsafe states',()=>{
+  const payload={kind:'create',title:'A robot arm',description:'Build and test a small arm.',visibility:'private'};
+  assert.deepEqual(parseProjectCreateIntentLookup({status:'clear',generation:'4'}),{status:'clear',generation:'4'});
+  assert.deepEqual(parseProjectCreateIntentLookup({status:'unresolved',generation:'4',command_id:command,project_id:id,payload}),{
+    status:'unresolved',generation:'4',intent:{commandId:command,projectId:id,payload}
+  });
+  assert.deepEqual(parseProjectCreateIntentLookup({status:'unresolved',generation:'1',command_id:command,project_id:null,payload:null}),{
+    status:'unresolved',generation:'1',intent:{commandId:command,projectId:null,payload:null}
+  });
+  for(const value of [null,{}, {status:'unavailable'}, {status:'clear',generation:'0'}, {status:'clear',generation:'01'}, {status:'clear',generation:'1',project_id:id},
+    {status:'unresolved',generation:'1',command_id:'bad',project_id:id,payload},
+    {status:'unresolved',generation:'1',command_id:command,project_id:'bad',payload},
+    {status:'unresolved',generation:'1',command_id:command,project_id:id,payload:{...payload,owner_id:id}},
+    {status:'unresolved',generation:'1',command_id:command,project_id:id,payload:{...payload,title:'  not normalized  '}}]) {
+    assert.deepEqual(parseProjectCreateIntentLookup(value),{status:'unavailable'});
+  }
 });
-test('account-bound create uses the current actor and exact server generation then verifies receipt before acknowledge',async()=>{
-  const calls=[];let reads=0;
-  const rpc={
-    readIntent:async()=>{reads++;return {status:'clear',generation:'7'};},
-    mutate:async(commandValue,commandId,generation,expectedUserId)=>{calls.push(['mutate',commandValue,commandId,generation,expectedUserId]);return {status:'saved',project_id:id,revision:'1'};},
-    readReceipt:async commandId=>{calls.push(['receipt',commandId]);return {status:'saved',project_id:id};},
-    acknowledge:async commandId=>{calls.push(['ack',commandId]);return {status:'acknowledged',project_id:id};},
-  };
-  assert.deepEqual(await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:command,generation:'7',payload}),{status:'saved',projectId:id});
-  assert.equal(reads,1);assert.deepEqual(calls,[['mutate',payload,command,'7',actor],['receipt',command],['ack',command]]);
+test('project recovery only enables acknowledgment when the local journal is unambiguous',()=>{
+  const payload={kind:'create',title:'A robot arm',description:'Build and test a small arm.',visibility:'private'};
+  const intent={commandId:command,projectId:id,payload};
+  const same={accountId:id,commandId:command,payload};
+  const older={accountId:id,commandId:'33333333-3333-4333-8333-333333333333',payload:{...payload,title:'Older idea'}};
+  assert.equal(assessProjectCreateJournal({status:'empty'},intent).canAcknowledge,true);
+  assert.equal(assessProjectCreateJournal({status:'ready',pending:same},intent).canAcknowledge,true);
+  assert.equal(assessProjectCreateJournal({status:'marked',markers:[command]},intent).canAcknowledge,true);
+  const staleMarker=assessProjectCreateJournal({status:'marked',markers:[older.commandId]},intent);
+  assert.equal(staleMarker.canAcknowledge,false);assert.equal(staleMarker.journalUnavailable,true);
+  const reviewedOlder=assessProjectCreateJournal({status:'conflict',pending:older,markers:[command]},intent);
+  assert.equal(reviewedOlder.canAcknowledge,false);assert.equal(reviewedOlder.olderLocal,older);
+  const contradictory=assessProjectCreateJournal({status:'conflict',pending:same,markers:[older.commandId]},intent);
+  assert.equal(contradictory.canAcknowledge,false);assert.equal(contradictory.journalUnavailable,true);
+  const stale=assessProjectCreateJournal({status:'conflict',pending:same,markers:[command,older.commandId]},intent);
+  assert.equal(stale.canAcknowledge,false);assert.deepEqual(stale.staleMarkers,[older.commandId]);
+  const markerOnly=assessProjectCreateJournal({status:'marked',markers:[older.commandId]},intent);
+  assert.equal(markerOnly.canAcknowledge,false);assert.deepEqual(markerOnly.staleMarkers,[older.commandId]);
+  const markerOnlyCurrentAndStale=assessProjectCreateJournal({status:'marked',markers:[command,older.commandId]},intent);
+  assert.equal(markerOnlyCurrentAndStale.canAcknowledge,false);assert.deepEqual(markerOnlyCurrentAndStale.staleMarkers,[older.commandId]);
+  assert.equal(assessProjectCreateJournal({status:'unavailable'},intent).canAcknowledge,false);
 });
-test('stale generation rejects before the database mutation',async()=>{
-  let mutations=0;
-  const rpc={readIntent:async()=>({status:'clear',generation:'8'}),mutate:async()=>{mutations++;},readReceipt:async()=>null,acknowledge:async()=>null};
-  assert.equal((await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:command,generation:'7',payload})).status,'error');
-  assert.equal(mutations,0);
+test('saved retries require the same durable row after acquiring the account lock',()=>{
+  const payload={kind:'create',title:'A robot arm',description:'Build and test a small arm.',visibility:'private'};
+  const item={accountId:id,commandId:command,payload};
+  assert.equal(canSendProjectCreate(item,{status:'ready',pending:item},true),true);
+  assert.equal(canSendProjectCreate(item,{status:'empty'},true),false);
+  assert.equal(canSendProjectCreate(item,{status:'marked',markers:[command]},true),false);
+  assert.equal(canSendProjectCreate(item,{status:'ready',pending:{...item,commandId:'33333333-3333-4333-8333-333333333333'}},true),false);
+  assert.equal(canSendProjectCreate(item,{status:'empty'},false),true,'only the explicit new-create path may send without a saved row');
 });
-test('an unresolved account intent blocks a different command or changed payload',async()=>{
-  let mutations=0;
-  const rpc={readIntent:async()=>({status:'unresolved',command_id:command,payload,project_id:null,generation:'2'}),mutate:async()=>{mutations++;},readReceipt:async()=>null,acknowledge:async()=>null};
-  const other=await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:id,generation:'2',payload});
-  assert.equal(other.status,'unresolved');assert.equal(other.intent.commandId,command);
-  const changed=await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:command,generation:'2',payload:{...payload,title:'Different'}});
-  assert.equal(changed.status,'unresolved');assert.equal(mutations,0);
-});
-test('a matching unresolved create retries only its saved command, payload and generation',async()=>{
-  let args;
-  const rpc={
-    readIntent:async()=>({status:'unresolved',command_id:command,payload,project_id:null,generation:'2'}),
-    mutate:async(...values)=>{args=values;return {status:'saved',project_id:id,revision:'4'};},
-    readReceipt:async()=>({status:'saved',project_id:id}),acknowledge:async()=>({status:'acknowledged',project_id:id}),
-  };
-  assert.deepEqual(await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:command,generation:'2',payload}),{status:'saved',projectId:id});
-  assert.deepEqual(args,[payload,command,'2',actor]);
-});
-test('a lost mutation response recovers the matching unresolved server intent without claiming failure',async()=>{
-  let reads=0,acks=0;
-  const rpc={
-    readIntent:async()=>++reads===1?{status:'clear',generation:'1'}:{status:'unresolved',command_id:command,payload,project_id:null,generation:'1'},
-    mutate:async()=>{throw Error('network lost');},readReceipt:async()=>null,acknowledge:async()=>{acks++;},
-  };
-  const result=await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:command,generation:'1',payload});
-  assert.equal(result.status,'unresolved');assert.equal(result.intent.commandId,command);assert.equal(acks,0);
-});
-test('receipt mismatch never acknowledges or reports a saved project',async()=>{
-  let acks=0;
-  const rpc={readIntent:async()=>({status:'clear',generation:'1'}),mutate:async()=>({status:'saved',project_id:id,revision:'1'}),
-    readReceipt:async()=>({status:'saved',project_id:command}),acknowledge:async()=>{acks++;}};
-  assert.equal((await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:command,generation:'1',payload})).status,'error');
-  assert.equal(acks,0);
-});
-test('ack conflict remains unresolved until server read confirms completion',async()=>{
-  let reads=0;
-  const rpc={readIntent:async()=>++reads===1?{status:'unresolved',command_id:command,payload,project_id:id,generation:'5'}:{status:'unresolved',command_id:command,payload,project_id:id,generation:'5'},
-    mutate:async()=>{throw Error('must not repeat saved mutation');},readReceipt:async()=>({status:'saved',project_id:id}),acknowledge:async()=>({status:'conflict'})};
-  const result=await resolveProjectCreateWithIntent(rpc,command,'5');
-  assert.equal(result.status,'unresolved');assert.equal(result.intent.projectId,id);
-});
-test('an already-acknowledged intent resolves only with a matching receipt and advanced generation',async()=>{
-  let acks=0;
-  const rpc={readIntent:async()=>({status:'clear',generation:'6'}),mutate:async()=>{throw Error('must not mutate');},
-    readReceipt:async()=>({status:'saved',project_id:id}),acknowledge:async()=>{acks++;}};
-  assert.deepEqual(await resolveProjectCreateWithIntent(rpc,command,'5'),{status:'saved',projectId:id});
-  assert.equal(acks,0);
-  assert.equal((await resolveProjectCreateWithIntent({...rpc,readReceipt:async()=>null},command,'5')).status,'error');
-});
-test('a stale browser marker with no receipt stays blocked for review and never starts a new create',async()=>{
-  let mutations=0,acks=0;
-  const rpc={readIntent:async()=>({status:'clear',generation:'8'}),mutate:async()=>{mutations++;},
-    readReceipt:async()=>null,acknowledge:async()=>{acks++;}};
-  assert.equal((await resolveProjectCreateWithIntent(rpc,command,'7')).status,'error');
-  assert.equal(mutations,0);assert.equal(acks,0);
-});
-test('a malformed unresolved payload cannot be retried or replaced by another create',async()=>{
-  let mutations=0;
-  const rpc={readIntent:async()=>({status:'unresolved',command_id:command,payload:null,project_id:null,generation:'4'}),
-    mutate:async()=>{mutations++;},readReceipt:async()=>null,acknowledge:async()=>null};
-  const result=await createProjectWithIntent(rpc,{expectedUserId:actor,commandId:id,generation:'4',payload});
-  assert.equal(result.status,'unresolved');assert.equal(result.intent.commandId,command);
-  assert.equal(mutations,0);
+test('create intent acknowledgements require an exact confirmed owner projection',()=>{
+  assert.deepEqual(parseProjectCreateAcknowledgement({status:'acknowledged',project_id:id}),{status:'acknowledged',projectId:id});
+  assert.deepEqual(parseProjectCreateAcknowledgement({status:'acknowledged',project_id:null}),{status:'acknowledged',projectId:null});
+  assert.deepEqual(parseProjectCreateAcknowledgement({status:'conflict'}),{status:'conflict'});
+  for(const value of [null,{}, {status:'acknowledged',project_id:'bad'}, {status:'acknowledged',project_id:id,owner_id:command}]) {
+    assert.deepEqual(parseProjectCreateAcknowledgement(value),{status:'unavailable'});
+  }
+  assert.equal(parseProjectAction({status:'unresolved_create'},'create').status,'unresolved_create');
+  assert.equal(parseProjectAction({status:'stale_create'},'create').status,'stale_create');
+  assert.equal(parseProjectAction({status:'unresolved_create'},'update').status,'error');
 });
 test('creation trims copy and excludes forged authority',()=>{const f=form();f.set('user_id','forged');f.set('role','admin');assert.deepEqual(buildProjectCommand(f),{kind:'create',p_command:{kind:'create',title:'Test',description:'Description',visibility:'private'},p_command_id:command});});
+test('project mutation RPC binds every action to the server-verified account',()=>{
+  const create=buildProjectCommand(form());
+  assert.ok(create);
+  assert.deepEqual(projectMutationRpc(create,'4',id),{
+    name:'mutate_project_for_account_v1',
+    args:{p_command:create.p_command,p_command_id:command,p_create_generation:'4',p_expected_user_id:id},
+  });
+  const leave=buildProjectCommand(form({kind:'leave',project_id:id}));
+  assert.ok(leave);
+  assert.deepEqual(projectMutationRpc(leave,null,id),{
+    name:'mutate_project_for_account_v1',
+    args:{p_command:leave.p_command,p_command_id:command,p_create_generation:null,p_expected_user_id:id},
+  });
+  assert.equal(projectMutationRpc(create,null,id),null,'create requires its validated server generation');
+  assert.equal(projectMutationRpc(create,'4','forged-user-id'),null,'expected account must be a valid server account ID');
+  assert.equal(projectMutationRpc(leave,'4',id),null,'non-create mutations never carry a create generation');
+});
 test('project form account consistency is separate from the RPC payload',()=>{
   const first='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', second='11111111-2222-4333-8444-555555555555';
   const f=form();f.set('expected_account',first);

@@ -1,6 +1,6 @@
 // User-authorized delivery metadata; credentials are handled by the shared helper.
 const { api } = require('./github-setup.cjs');
-const setup = require('../docs/github-setup.json');
+const setup = require('../kb/github-setup.json');
 const repo = 'MEC-IDEALAB/IDEALAB-MEC-WEB';
 async function main() {
   const issues = await api(`repos/${repo}/issues?state=all&per_page=100`);

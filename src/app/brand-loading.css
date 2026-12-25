@@ -1,7 +1,7 @@
-/* Ten-second film: tune (0–2), enter/reach (2–5), connect/burst (5–7), identity (7–10).
+/* Short first-visit film: tune, reach, connect, then hand off to the IDEALAB identity.
    Every clock is paused until the inline artwork and this stylesheet are ready. */
 .brand-loader { position:relative; display:grid; place-items:center; min-height:100svh; overflow:hidden; isolation:isolate; background:#020305; color:#f4f3ed; }
-.boot-loader { --intro-scene-ready:1; position:fixed; inset:0; z-index:90; display:none; opacity:1; pointer-events:auto; transition:opacity 320ms ease,visibility 0s linear 320ms; }
+.boot-loader { --intro-scene-ready:1; position:fixed; inset:0; z-index:90; display:none; opacity:1; pointer-events:auto; transition:opacity 240ms ease,visibility 0s linear 240ms; }
 .boot-loader * { --film-motion:none; }
 html[data-boot] .brand-loader .loader-ascii { display:block; }
 html[data-boot] .brand-loader .loader-film-heading { display:grid; }
@@ -11,25 +11,25 @@ html[data-boot=leaving] .boot-loader { opacity:0; visibility:hidden; pointer-eve
 .boot-loader::before { content:''; position:absolute; inset:0; background-image:radial-gradient(#77839744 .7px,transparent .9px); background-size:8px 8px; mask-image:radial-gradient(ellipse at 50% 46%,#000 20%,transparent 82%); }
 .loader-film-heading { position:absolute; top:max(28px,env(safe-area-inset-top)); left:28px; z-index:2; display:grid; gap:7px; color:#e9edf4; font:11px/1.5 monospace; letter-spacing:.16em; }
 .loader-film-heading > span + span { color:#7e889a; font-size:9px; letter-spacing:.12em; }
-.loader-skip { position:absolute; top:max(20px,env(safe-area-inset-top)); right:20px; z-index:3; min-height:44px; padding:10px 16px; border:1px solid #b1b7c1; border-radius:999px; background:#020305; color:#f4f3ed; font:inherit; cursor:pointer; }
+.loader-skip { position:absolute; top:max(20px,env(safe-area-inset-top)); right:20px; z-index:3; min-height:48px; padding:10px 16px; border:1px solid #b1b7c1; border-radius:999px; background:#020305; color:#f4f3ed; font:inherit; cursor:pointer; }
 .loader-skip:focus-visible { outline:3px solid #ffe029; outline-offset:4px; }
-.loader-ascii { position:absolute; left:0; top:0; width:100%; height:100%; overflow:visible; will-change:transform,opacity; --film-motion:ascii-camera 10s linear both; animation:var(--film-motion); }
+.loader-ascii { position:absolute; left:0; top:0; width:100%; height:100%; overflow:visible; will-change:transform,opacity; --film-motion:ascii-camera 2.4s linear both; animation:var(--film-motion); }
 .ascii-hand { transform-box:view-box; }
 .loader-ascii text { white-space:pre; }
-.ascii-stage { transform-box:view-box; transform-origin:525px 235px; will-change:transform; --film-motion:ascii-stage 10s cubic-bezier(.4,0,.4,1) both; animation:var(--film-motion); }
-.ascii-tv { --film-motion:ascii-tv 10s linear both; animation:var(--film-motion); }
-.ascii-tv-scan { --film-motion:ascii-tv-scan 10s linear both; animation:var(--film-motion); }
+.ascii-stage { transform-box:view-box; transform-origin:525px 235px; will-change:transform; --film-motion:ascii-stage 2.4s cubic-bezier(.4,0,.4,1) both; animation:var(--film-motion); }
+.ascii-tv { --film-motion:ascii-tv 2.4s linear both; animation:var(--film-motion); }
+.ascii-tv-scan { --film-motion:ascii-tv-scan 2.4s linear both; animation:var(--film-motion); }
 .ascii-world { transform-box:view-box; transform-origin:600px 250px; transform:translate(-75px,-15px) scale(.475); }
-.ascii-burst { transform-box:view-box; transform-origin:600px 240px; --film-motion:ascii-burst 10s linear both; animation:var(--film-motion); }
-.ascii-hand--left { transform-origin:260px 210px; --film-motion:ascii-reach-left 10s cubic-bezier(.4,0,.6,1) both; animation:var(--film-motion); }
-.ascii-hand--right { transform-origin:940px 195px; --film-motion:ascii-reach-right 10s cubic-bezier(.4,0,.6,1) both; animation:var(--film-motion); }
-.ascii-hand-ink { --film-motion:ascii-resolve 10s linear both; animation:var(--film-motion); }
-.ascii-flow { --film-motion:ascii-flow 10s linear both; animation:var(--film-motion); }
-.ascii-packet--left { --film-motion:ascii-packet-left 10s linear both; animation:var(--film-motion); }
-.ascii-packet--right { --film-motion:ascii-packet-right 10s linear both; animation:var(--film-motion); }
-.ascii-connection { transform-origin:600px 240px; --film-motion:ascii-connect 10s ease both; animation:var(--film-motion); }
-.ascii-bridge { stroke-dasharray:1; --film-motion:ascii-bridge 10s ease both; animation:var(--film-motion); }
-.ascii-spark { transform-origin:600px 240px; --film-motion:ascii-spark 10s ease both; animation:var(--film-motion); }
+.ascii-burst { transform-box:view-box; transform-origin:600px 240px; --film-motion:ascii-burst 2.4s linear both; animation:var(--film-motion); }
+.ascii-hand--left { transform-origin:260px 210px; --film-motion:ascii-reach-left 2.4s cubic-bezier(.4,0,.6,1) both; animation:var(--film-motion); }
+.ascii-hand--right { transform-origin:940px 195px; --film-motion:ascii-reach-right 2.4s cubic-bezier(.4,0,.6,1) both; animation:var(--film-motion); }
+.ascii-hand-ink { --film-motion:ascii-resolve 2.4s linear both; animation:var(--film-motion); }
+.ascii-flow { --film-motion:ascii-flow 2.4s linear both; animation:var(--film-motion); }
+.ascii-packet--left { --film-motion:ascii-packet-left 2.4s linear both; animation:var(--film-motion); }
+.ascii-packet--right { --film-motion:ascii-packet-right 2.4s linear both; animation:var(--film-motion); }
+.ascii-connection { transform-origin:600px 240px; --film-motion:ascii-connect 2.4s ease both; animation:var(--film-motion); }
+.ascii-bridge { stroke-dasharray:1; --film-motion:ascii-bridge 2.4s ease both; animation:var(--film-motion); }
+.ascii-spark { transform-origin:600px 240px; --film-motion:ascii-spark 2.4s ease both; animation:var(--film-motion); }
 @keyframes ascii-camera { 0% { transform:scale(.9); opacity:1; } 62% { transform:scale(1.04); opacity:1; } 83%,to { transform:scale(1.12) translateY(-3%); opacity:.045; } }
 /* Frame and screen content share this single camera; their relative position
    stays fixed throughout the push. Final zoom is the inverse of .475. */
@@ -48,24 +48,24 @@ html[data-boot=leaving] .boot-loader { opacity:0; visibility:hidden; pointer-eve
 @keyframes ascii-spark { 0%,52% { opacity:0; scale:.3; } 57% { opacity:.8; scale:.8; } 68%,to { opacity:0; scale:1.8; } }
 
 /* The final identity occupies the same fixed layout throughout; only paint moves. */
-html[data-boot] .brand-loader .loader-core { position:relative; z-index:1; display:grid; justify-items:center; align-self:center; max-width:calc(100vw - 32px); margin:0; padding:24px 16px; text-align:center; --film-motion:film-brand 10s cubic-bezier(.16,1,.3,1) both; animation:var(--film-motion); }
+html[data-boot] .brand-loader .loader-core { position:relative; z-index:1; display:grid; justify-items:center; align-self:center; max-width:calc(100vw - 32px); margin:0; padding:24px 16px; text-align:center; --film-motion:film-brand 2.4s cubic-bezier(.16,1,.3,1) both; animation:var(--film-motion); }
 html[data-boot] .brand-loader .loader-core::before { content:none; background:transparent; box-shadow:none; }
 html[data-boot] .brand-loader .loader-build { width:76px; height:80px; margin-bottom:22px; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
-.loader-build-orbit { transform-box:view-box; transform-origin:center; --film-motion:loader-build-orbit-spin 3s 6.8s linear both; animation:var(--film-motion); }
+.loader-build-orbit { transform-box:view-box; transform-origin:center; --film-motion:loader-build-orbit-spin .72s 1.63s linear both; animation:var(--film-motion); }
 .loader-build-orbit-track { stroke:#a4a9b4; stroke-width:1; stroke-dasharray:2 4; opacity:.65; }
 .loader-build-orbit-node { fill:#ff3994; }
-.loader-build-guide { stroke:#777d8c; --film-motion:loader-guide-arrive .6s 6.6s ease both; animation:var(--film-motion); }
-.loader-build-shell { stroke:#ffe029; stroke-dasharray:1; --film-motion:loader-prototype-draw .65s 6.7s ease both; animation:var(--film-motion); }
-.loader-build-detail { stroke:#ff3994; stroke-dasharray:1; --film-motion:loader-prototype-draw .45s 7s ease both; animation:var(--film-motion); }
+.loader-build-guide { stroke:#777d8c; --film-motion:loader-guide-arrive .144s 1.58s ease both; animation:var(--film-motion); }
+.loader-build-shell { stroke:#ffe029; stroke-dasharray:1; --film-motion:loader-prototype-draw .156s 1.61s ease both; animation:var(--film-motion); }
+.loader-build-detail { stroke:#ff3994; stroke-dasharray:1; --film-motion:loader-prototype-draw .108s 1.68s ease both; animation:var(--film-motion); }
 html[data-boot] .brand-loader .loader-campus { margin:0; color:#b4bac5; font:400 clamp(.38rem,.8vw,.57rem)/1.6 var(--font-retro),monospace; letter-spacing:.04em; }
 html[data-boot] .brand-loader .loader-lockup { position:relative; display:flex; align-items:baseline; margin-top:16px; font-family:var(--font-editorial),var(--font-display),sans-serif; font-size:clamp(3rem,9vw,7.8rem); font-weight:800; line-height:1.12; letter-spacing:-.055em; }
 .loader-title-chunk { display:block; overflow:hidden; padding-bottom:.04em; }
-.loader-title-chunk > span { display:block; --film-motion:loader-type-reveal .8s 6.9s cubic-bezier(.16,1,.3,1) both; animation:var(--film-motion); }
-.loader-title-chunk:nth-child(2) > span { --film-motion:loader-type-reveal .8s 7.05s cubic-bezier(.16,1,.3,1) both; }
+.loader-title-chunk > span { display:block; --film-motion:loader-type-reveal .192s 1.66s cubic-bezier(.16,1,.3,1) both; animation:var(--film-motion); }
+.loader-title-chunk:nth-child(2) > span { --film-motion:loader-type-reveal .192s 1.69s cubic-bezier(.16,1,.3,1) both; }
 .loader-title-chunk--mec { color:#ffe029; }
-.loader-title-chunk--mec > span { --film-motion:loader-type-reveal .8s 7.2s cubic-bezier(.16,1,.3,1) both; }
-.loader-title-star { width:.36em; height:.36em; margin:0 0 0 .15em; align-self:flex-start; stroke:#ff3994; stroke-width:2.5; --film-motion:loader-mark-arrive .7s 7.3s ease both; animation:var(--film-motion); }
-html[data-boot] .brand-loader .loader-caption { margin:15px 0 0; color:#b4bac5; font-size:clamp(.75rem,1.3vw,.95rem); line-height:1.5; --film-motion:loader-guide-arrive .6s 7.5s ease both; animation:var(--film-motion); }
+.loader-title-chunk--mec > span { --film-motion:loader-type-reveal .192s 1.73s cubic-bezier(.16,1,.3,1) both; }
+.loader-title-star { width:.36em; height:.36em; margin:0 0 0 .15em; align-self:flex-start; stroke:#ff3994; stroke-width:2.5; --film-motion:loader-mark-arrive .168s 1.75s ease both; animation:var(--film-motion); }
+html[data-boot] .brand-loader .loader-caption { margin:15px 0 0; color:#b4bac5; font-size:clamp(.75rem,1.3vw,.95rem); line-height:1.5; --film-motion:loader-guide-arrive .144s 1.8s ease both; animation:var(--film-motion); }
 @keyframes film-brand { 0%,65% { opacity:0; translate:0 20px; } 77%,to { opacity:1; translate:0 0; } }
 @keyframes loader-type-reveal { from { opacity:0; translate:0 105%; } to { opacity:1; translate:0 0; } }
 @keyframes loader-guide-arrive { from { opacity:0; } to { opacity:1; } }
@@ -77,17 +77,17 @@ html[data-boot] .brand-loader .loader-caption { margin:15px 0 0; color:#b4bac5; 
 .loader-chapter { position:absolute; inset:0; display:grid; align-content:center; gap:9px; margin:0; }
 .loader-chapter > span { color:#8198ec; font:10px/1.5 monospace; letter-spacing:.2em; }
 .loader-chapter > strong { color:#e2e6ee; font:500 clamp(1rem,2vw,1.4rem)/1.3 var(--font-editorial),sans-serif; }
-.loader-chapter--one { --film-motion:film-chapter-one 10s linear both; animation:var(--film-motion); }
-.loader-chapter--two { --film-motion:film-chapter-two 10s linear both; animation:var(--film-motion); }
-.loader-chapter--three { --film-motion:film-chapter-three 10s linear both; animation:var(--film-motion); }
-.loader-chapter--four { --film-motion:film-chapter-four 10s linear both; animation:var(--film-motion); }
+.loader-chapter--one { --film-motion:film-chapter-one 2.4s linear both; animation:var(--film-motion); }
+.loader-chapter--two { --film-motion:film-chapter-two 2.4s linear both; animation:var(--film-motion); }
+.loader-chapter--three { --film-motion:film-chapter-three 2.4s linear both; animation:var(--film-motion); }
+.loader-chapter--four { --film-motion:film-chapter-four 2.4s linear both; animation:var(--film-motion); }
 @keyframes film-chapter-one { 0%,17% { opacity:1; translate:0 0; } 24%,to { opacity:0; translate:0 -8px; } }
 @keyframes film-chapter-two { 0%,22% { opacity:0; translate:0 8px; } 28%,43% { opacity:1; translate:0 0; } 50%,to { opacity:0; translate:0 -8px; } }
 @keyframes film-chapter-three { 0%,49% { opacity:0; translate:0 8px; } 55%,63% { opacity:1; translate:0 0; } 70%,to { opacity:0; translate:0 -8px; } }
 @keyframes film-chapter-four { 0%,72% { opacity:0; translate:0 8px; } 80%,to { opacity:1; translate:0 0; } }
 
 @media(max-width:600px) {
-  .loader-ascii { left:-47.5%; width:195%; --film-motion:ascii-camera-mobile 10s linear both; }
+  .loader-ascii { left:-47.5%; width:195%; --film-motion:ascii-camera-mobile 2.4s linear both; }
   .loader-film-heading { left:20px; top:22px; max-width:calc(100% - 165px); font-size:10px; }
   .loader-film-heading > span + span { font-size:8px; }
   html[data-boot] .brand-loader .loader-build { width:66px; height:70px; margin-bottom:18px; }
@@ -110,7 +110,7 @@ html[data-boot] .brand-loader .loader-caption { margin:15px 0 0; color:#b4bac5; 
   /* A deliberate Replay request opts only this film into its complete script.
      Each element resets --film-motion, so children never inherit a parent's act. */
   html[data-boot-motion=requested] .boot-loader * { animation:var(--film-motion)!important; }
-  html[data-boot-motion=requested] .boot-loader { transition:opacity 320ms ease,visibility 0s linear 320ms!important; }
+  html[data-boot-motion=requested] .boot-loader { transition:opacity 240ms ease,visibility 0s linear 240ms!important; }
 }
 /* Keep this after every shorthand and replay override: one readiness marker,
    one shared start, including before React hydrates or when CSS arrives late. */

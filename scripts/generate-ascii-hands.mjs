@@ -1,5 +1,5 @@
 // Offline conversion of a pinned public-domain fresco detail into real code glyphs.
-// Provenance/license: docs/quality/cinematic-ascii-2026-11-01.md.
+// Provenance/license: kb/evidence/cinematic-ascii-2026-11-01.md.
 // Uses the lockfile's sharp (already installed by Next); no browser raster/image load.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';

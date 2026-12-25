@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
 import { createServer } from 'node:net';
 import { chromium } from 'playwright';
 import AxeBuilder from '@axe-core/playwright';
@@ -18,8 +19,15 @@ async function availablePort() {
 }
 const port = await availablePort();
 const base = `http://127.0.0.1:${port}`;
+const workspaceRoot = resolve(process.cwd());
+const acceptanceArtifactDirectory = resolve(process.env.ACCEPTANCE_ARTIFACT_DIR ?? 'artifacts/acceptance');
+if (!acceptanceArtifactDirectory.startsWith(`${workspaceRoot}${sep}`)) {
+  throw new Error('ACCEPTANCE_ARTIFACT_DIR must stay inside the project checkout.');
+}
+const acceptanceArtifact = name => resolve(acceptanceArtifactDirectory, name);
+await mkdir(acceptanceArtifactDirectory, { recursive: true });
 function observeFilmExit(page) {
-  return page.evaluate(() => new Promise(resolve => {
+  const exit = page.evaluate(() => new Promise(resolve => {
     const root = document.documentElement;
     const capture = () => {
       const mark = document.querySelector('.loader-build').getBoundingClientRect();
@@ -33,6 +41,10 @@ function observeFilmExit(page) {
     const observer = new MutationObserver(() => { if (root.dataset.boot === 'leaving') { observer.disconnect(); resolve(capture()); } });
     observer.observe(root, { attributes: true, attributeFilter: ['data-boot'] });
   }));
+  // Keep browser teardown from masking the first failing assertion when an
+  // earlier loader check exits before this observation is awaited.
+  exit.catch(() => {});
+  return exit;
 }
 async function setTheme(page, theme) {
   await page.waitForFunction(() => {
@@ -83,10 +95,43 @@ async function contrastAgainst(page, textSelector, backgroundSelector) {
     return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
   }, backgroundSelector);
 }
+async function contrastEachAgainst(page, textSelector, backgroundSelector) {
+  return page.locator(textSelector).evaluateAll((elements, selector) => {
+    const luminance = color => {
+      const channels = color.match(/[\d.]+/g).slice(0, 3).map(Number);
+      const rgb = color.startsWith('color(srgb ') ? channels.map(channel => channel * 255) : channels;
+      return rgb.map(channel => {
+        const value = channel / 255;
+        return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+      }).reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+    };
+    return elements.map(element => {
+      const surface = element.closest(selector);
+      if (!surface) return null;
+      const foreground = luminance(getComputedStyle(element).color);
+      const background = luminance(getComputedStyle(surface).backgroundColor);
+      return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
+    });
+  }, backgroundSelector);
+}
 async function loadPageImages(page) {
   for (const image of await page.locator('img:not(.ticker-track img)').all()) await image.scrollIntoViewIfNeeded();
   await page.waitForFunction(() => [...document.images].every(image => image.complete && image.naturalWidth > 0));
 }
+async function checkHomeControls(page, theme) {
+  for (const name of ['Event carousel controls', 'Choose an event']) {
+    assert.equal(await page.getByRole('group', { name, exact: true }).count(), 1);
+  }
+  const ticker = page.locator('.maker-ticker-content:focus-visible');
+  for (let i = 0; i < 60 && !await ticker.count(); i++) await page.keyboard.press('Tab');
+  assert.equal(await ticker.count(), 1, 'Ticker is keyboard reachable');
+  const ring = await ticker.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.outlineWidth, style.outlineStyle, style.outlineColor];
+  });
+  assert.deepEqual(ring, ['3px', 'solid', theme === 'dark' ? 'rgb(5, 5, 5)' : 'rgb(255, 224, 41)']);
+}
+const accessibilityIncomplete = [];
 async function auditAccessibility(page, label) {
   const result = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -98,6 +143,37 @@ async function auditAccessibility(page, label) {
     nodes: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
   }));
   assert.deepEqual(violations, [], `axe WCAG checks pass for ${label}: ${JSON.stringify(violations)}`);
+  accessibilityIncomplete.push({
+    label,
+    findings: result.incomplete.map(({ id, nodes }) => ({
+      id,
+      targets: nodes.map(({ target }) => target),
+    })),
+  });
+}
+async function writeAccessibilityIncompleteReport() {
+  const incompleteByRule = new Map();
+  for (const snapshot of accessibilityIncomplete) for (const finding of snapshot.findings) {
+    let rule = incompleteByRule.get(finding.id);
+    if (!rule) {
+      rule = { snapshots: new Set(), targets: new Map() };
+      incompleteByRule.set(finding.id, rule);
+    }
+    rule.snapshots.add(snapshot.label);
+    for (const target of finding.targets) rule.targets.set(JSON.stringify(target), target);
+  }
+  const rules = [...incompleteByRule.entries()].map(([id, rule]) => ({
+    id,
+    snapshots: [...rule.snapshots],
+    targets: [...rule.targets.values()],
+  }));
+  const report = {
+    note: 'Axe incomplete findings are manual-review prompts, separate from automated violations.',
+    snapshotCount: accessibilityIncomplete.length,
+    rules,
+  };
+  await writeFile(acceptanceArtifact('accessibility-incomplete.json'), `${JSON.stringify(report, null, 2)}\n`);
+  console.log(`AXE INCOMPLETE (manual review prompts, not violations): ${JSON.stringify({ snapshots: report.snapshotCount, rules })}`);
 }
 async function storageSnapshot(page) {
   return page.evaluate(() => {
@@ -108,7 +184,7 @@ async function storageSnapshot(page) {
     return JSON.stringify({ local: entries(localStorage), session: entries(sessionStorage) });
   });
 }
-const env = { ...process.env, NEXT_PUBLIC_SUPABASE_URL: '', NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: '', ENABLE_MEMBER_PLATFORM: 'false', ENABLE_MEMBER_PLATFORM_PRODUCTION: 'false', ENABLE_MEMBER_PLATFORM_TEST: 'false', IDEALAB_ISOLATED_ACCEPTANCE_BUILD: 'true', ENABLE_DESIGN_PREVIEW: 'true' };
+const env = { ...process.env, VERCEL_ENV: 'production', NEXT_PUBLIC_SUPABASE_URL: '', NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: '', ENABLE_MEMBER_PLATFORM: 'false', ENABLE_MEMBER_PLATFORM_PRODUCTION: 'false', ENABLE_MEMBER_PLATFORM_TEST: 'false', IDEALAB_ISOLATED_ACCEPTANCE_BUILD: 'true', ENABLE_DESIGN_PREVIEW: 'true' };
 // Workspace navigation is checked against rendered links, grouping, touch
 // targets and viewport geometry below, rather than obsolete fixed-bar CSS.
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', String(port)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -176,6 +252,23 @@ try {
   }
   assert.equal((await fetch(base + '/unknown-page')).status, 404);
   browser = await chromium.launch({ headless: true });
+  const consentContext = await browser.newContext({ reducedMotion: 'reduce' });
+  try {
+    const telemetryRequests = [];
+    await consentContext.route(/\/_vercel\/(?:insights|speed-insights)|vitals\.vercel-insights\.com|va\.vercel-scripts\.com/, route => {
+      telemetryRequests.push(new URL(route.request().url()).pathname);
+      return route.abort();
+    });
+    const consentPage = await consentContext.newPage();
+    for (const path of ['/', '/lab', '/sign-in']) {
+      const response = await consentPage.goto(base + path, { waitUntil: 'networkidle' });
+      assert.equal(response?.status(), 200, `Initial visit loads ${path}`);
+    }
+    assert.deepEqual(telemetryRequests, [], 'Initial visit sends no optional telemetry requests');
+    console.log('PASS: production-mode first visits send no optional telemetry before consent.');
+  } finally {
+    await consentContext.close();
+  }
   const serviceWorkerResponse = await fetch(base + '/sw.js');
   assert.equal(serviceWorkerResponse.status, 200);
   assert.match(await serviceWorkerResponse.text(), /request\.mode !== 'navigate'/, 'The offline worker must not intercept API or asset requests');
@@ -233,17 +326,20 @@ try {
   assert.equal(previewPosts,0,'Preview must not send a project action');
   await projectRaceContext.close();
   const markerPreviewContext=await browser.newContext();
-  await markerPreviewContext.addInitScript(()=>localStorage.setItem('idealab-mec:preview-project-create:v1:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222','1'));
+  await markerPreviewContext.addInitScript(()=>{
+    localStorage.setItem('idealab-mec:preview-project-create:v1:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222','1');
+    Object.defineProperty(window,'indexedDB',{value:{open(){throw new Error('storage denied');}},configurable:true});
+  });
   const markerPreview=await markerPreviewContext.newPage();let markerPosts=0;
   markerPreview.on('request',request=>{if(request.method()==='POST')markerPosts++;});
   await markerPreview.goto(base+'/design/project-create');
-  await markerPreview.getByRole('button',{name:/Check saved submission/}).click();
+  await markerPreview.getByRole('button',{name:/Review saved project/}).click();
   await markerPreview.getByText('Design preview only. No submission was checked.').waitFor();
   assert.equal(markerPosts,0,'Preview recovery must not call a server action');
   await markerPreviewContext.close();
   const context = await browser.newContext();
   // The dedicated loader contexts above measure the first visit. These public
-  // content checks represent a repeat visit, so the ten-second splash should
+  // content checks represent a repeat visit, so the short intro splash should
   // not make unrelated page interactions start while content is inert.
   await context.addInitScript(() => sessionStorage.setItem('idealab-mec:loader-seen:v3', '1'));
   const page = await context.newPage();
@@ -251,7 +347,7 @@ try {
   const cspErrors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error' && /content security policy|refused to/i.test(message.text())) cspErrors.push(message.text()); });
-  await mkdir('artifacts/acceptance', { recursive: true });
+  await mkdir(acceptanceArtifactDirectory, { recursive: true });
   const loaderContext = await browser.newContext();
   const loaderPage = await loaderContext.newPage();
   const loaderConsoleErrors = [];
@@ -306,37 +402,14 @@ try {
     const rect = element.getBoundingClientRect();
     return { width: rect.width, height: rect.height };
   });
-  const waitForFilmAge = age => loaderPage.waitForFunction(age => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= age, age);
-  const opacity = selector => loaderPage.locator(selector).evaluate(element => Number(getComputedStyle(element).opacity));
-  await waitForFilmAge(1000);
-  assert(await opacity('.loader-chapter--one') >= .99 && await opacity('.loader-core') === 0 && await opacity('.ascii-tv') >= .99, 'Act one tunes the ASCII television into the hands while the first caption is readable');
-  await loaderPage.screenshot({ path: 'artifacts/acceptance/intro-act-one.png' });
-  await waitForFilmAge(3500);
-  assert(await opacity('.loader-chapter--two') >= .99 && await opacity('.ascii-packet--left') >= .99, 'Act two sends blue signal packets toward the fingertips');
-  const packetPosition = await loaderPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate);
-  await loaderPage.waitForTimeout(150);
-  assert.notEqual(await loaderPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate), packetPosition, 'The blue signal travels rather than remaining a static decoration');
-  await loaderPage.screenshot({ path: 'artifacts/acceptance/intro-act-two.png' });
-  await waitForFilmAge(6000);
-  assert(await opacity('.loader-chapter--three') >= .99 && await opacity('.ascii-connection') >= .99 && await opacity('.ascii-tv') === 0 && await opacity('.ascii-burst') > .7, 'Act three forms the fingertip connection and expands a single code burst after leaving the television');
-  assert(await loaderPage.locator('.ascii-bridge').evaluate(element => Number.parseFloat(getComputedStyle(element).strokeDashoffset)) < .02, 'The connection bridge has drawn completely');
-  await loaderPage.screenshot({ path: 'artifacts/acceptance/intro-act-three.png' });
-  await waitForFilmAge(8500);
-  assert(await opacity('.loader-core') >= .99 && await opacity('.loader-chapter--four') >= .99 && await opacity('.loader-ascii') < .1, 'Act four hands focus from the artwork to the readable IDEALAB identity');
-  assert(await opacity('.loader-caption') >= .99, 'The final brand caption is readable before exit');
-  const settledWords = await loaderPage.locator('.loader-title-chunk > span').evaluateAll(elements => elements.every(word => {
-    const box = word.getBoundingClientRect(), clip = word.parentElement.getBoundingClientRect();
-    return Number(getComputedStyle(word).opacity) >= .99 && box.top >= clip.top - 1 && box.bottom <= clip.bottom + 1;
-  }));
-  assert(settledWords, 'The staggered brand lettering has fully cleared its masks in the final act');
-  await loaderPage.screenshot({ path: 'artifacts/acceptance/wordmark-loading.png' });
+  assert(await loaderPage.getByRole('button', { name: 'Skip intro' }).evaluate(element => element.getBoundingClientRect().height) >= 48, 'Styled Skip intro retains a 48px touch target');
   releaseScripts();
   const exitState = await loaderExitState;
   assert.equal(exitState.inert, true, 'Page content stays inert at the instant the loader begins its exit');
-  assert(exitState.visualAge >= 10000, `The complete composition remains animated for a full 10 seconds after it is visible (${Math.round(exitState.visualAge)} ms)`);
-  assert(exitState.bootAge >= exitState.visualAge && exitState.bootAge < 15000, `A normal first visit completes within the loader's 15-second watchdog (${Math.round(exitState.bootAge)} ms)`);
+  assert(exitState.visualAge >= 2400, `The complete composition receives its full 2.4-second visible intro (${Math.round(exitState.visualAge)} ms)`);
+  assert(exitState.bootAge >= exitState.visualAge && exitState.bootAge < 8000, `A normal first visit completes before the 8-second startup watchdog (${Math.round(exitState.bootAge)} ms)`);
   assert.deepEqual(exitState.markSize, buildMarkerSizeDuringLoading, 'The prototype mark keeps one size through the CSS fallback to fade handoff');
-  assert.match(await loaderPage.locator('.boot-loader').evaluate(element => getComputedStyle(element).transitionDuration), /^0\.32s(?:,|$)/, 'Boot screen has a measured fade-out');
+  assert.match(await loaderPage.locator('.boot-loader').evaluate(element => getComputedStyle(element).transitionDuration), /^0\.24s(?:,|$)/, 'Boot screen has a measured fade-out');
   await loaderPage.locator('.boot-loader').waitFor({ state: 'hidden' });
   assert.equal(await loaderPage.locator('#site-content').evaluate(element => element.inert), false, 'Page content becomes interactive after the loader exits');
   if (!await loaderPage.getByRole('link', { name: 'Skip to content' }).evaluate(element => element === document.activeElement)) await loaderPage.keyboard.press('Tab');
@@ -357,6 +430,51 @@ try {
   assert.equal(await loaderPage.locator('#site-content').evaluate(element => element.inert), false, 'Skipping the intro releases page interaction');
   assert(await loaderPage.getByRole('link', { name: 'Skip to content' }).evaluate(element => element === document.activeElement), 'Skipping the intro hands keyboard focus to the skip link');
   await loaderContext.close();
+
+  // Sample each of the four acts deterministically against the real CSS
+  // keyframes on a held preview page so screenshot capture and machine speed
+  // cannot drift past the narrow 2.4-second act windows.
+  const filmBeatsContext = await browser.newContext();
+  const filmBeatsPage = await filmBeatsContext.newPage();
+  let releaseFilmBeatScripts;
+  const filmBeatScriptsReady = new Promise(resolve => { releaseFilmBeatScripts = resolve; });
+  await filmBeatsPage.route('**/_next/static/**/*.js', async route => { await filmBeatScriptsReady; await route.continue(); });
+  await filmBeatsPage.goto(`${base}/?loader=preview`, { waitUntil: 'commit' });
+  await filmBeatsPage.locator('.boot-loader').waitFor({ state: 'visible' });
+  await filmBeatsPage.waitForFunction(() => Number(document.documentElement.dataset.bootVisualStarted) > 0);
+  const seekFilm = ms => filmBeatsPage.locator('.boot-loader').evaluate((element, time) => {
+    for (const animation of element.getAnimations({ subtree: true })) {
+      animation.pause();
+      animation.currentTime = time;
+    }
+    // Force style recomputation before sampling opacity/transform or capturing.
+    return new Promise(resolve => requestAnimationFrame(() => resolve()));
+  }, ms);
+  const opacity = selector => filmBeatsPage.locator(selector).evaluate(element => Number(getComputedStyle(element).opacity));
+  await seekFilm(300);
+  assert(await opacity('.loader-chapter--one') >= .99 && await opacity('.loader-core') === 0 && await opacity('.ascii-tv') >= .99, 'Act one tunes the ASCII television into the hands while the first caption is readable');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('intro-act-one.png') });
+  await seekFilm(850);
+  assert(await opacity('.loader-chapter--two') >= .99 && await opacity('.ascii-packet--left') >= .99, 'Act two sends blue signal packets toward the fingertips');
+  const packetPosition = await filmBeatsPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate);
+  await seekFilm(1000);
+  assert.notEqual(await filmBeatsPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate), packetPosition, 'The blue signal travels rather than remaining a static decoration');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('intro-act-two.png') });
+  await seekFilm(1450);
+  assert(await opacity('.loader-chapter--three') >= .99 && await opacity('.ascii-connection') >= .99 && await opacity('.ascii-tv') === 0 && await opacity('.ascii-burst') > .7, 'Act three forms the fingertip connection and expands a single code burst after leaving the television');
+  assert(await filmBeatsPage.locator('.ascii-bridge').evaluate(element => Number.parseFloat(getComputedStyle(element).strokeDashoffset)) < .02, 'The connection bridge has drawn completely');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('intro-act-three.png') });
+  await seekFilm(2100);
+  assert(await opacity('.loader-core') >= .99 && await opacity('.loader-chapter--four') >= .99 && await opacity('.loader-ascii') < .1, 'Act four hands focus from the artwork to the readable IDEALAB identity');
+  assert(await opacity('.loader-caption') >= .99, 'The final brand caption is readable before exit');
+  const settledWords = await filmBeatsPage.locator('.loader-title-chunk > span').evaluateAll(elements => elements.every(word => {
+    const box = word.getBoundingClientRect(), clip = word.parentElement.getBoundingClientRect();
+    return Number(getComputedStyle(word).opacity) >= .99 && box.top >= clip.top - 1 && box.bottom <= clip.bottom + 1;
+  }));
+  assert(settledWords, 'The staggered brand lettering has fully cleared its masks in the final act');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('wordmark-loading.png') });
+  releaseFilmBeatScripts();
+  await filmBeatsContext.close();
 
   const earlySkipContext = await browser.newContext();
   const earlySkipPage = await earlySkipContext.newPage();
@@ -380,7 +498,7 @@ try {
   assert.equal(await explicitReplayPage.locator('.ticker-track').first().evaluate(element => getComputedStyle(element).animationName), 'none', 'Explicit intro replay preserves the reduced-motion preference for the page');
   const explicitVisualStart = await explicitReplayPage.evaluate(() => Number(document.documentElement.dataset.bootVisualStarted));
   await explicitReplayPage.locator('.boot-loader').waitFor({ state: 'hidden' });
-  assert(await explicitReplayPage.evaluate(start => performance.now() - start, explicitVisualStart) >= 10000, 'Hydrated explicit replay holds for ten seconds under reduced motion');
+  assert(await explicitReplayPage.evaluate(start => performance.now() - start, explicitVisualStart) >= 2400, 'Hydrated explicit replay completes its short intro under reduced motion');
   await explicitReplayContext.close();
 
   const compactLoaderContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -405,12 +523,12 @@ try {
   });
   assert(compactScene.scrollWidth <= compactScene.viewportWidth && compactScene.coreLeft >= 0 && compactScene.coreRight <= compactScene.viewportWidth, `Compact loader composition stays within the viewport: ${JSON.stringify(compactScene)}`);
   assert.deepEqual(compactScene.markSize, { width: 66, height: 70 }, 'Compact loader uses its intended mobile prototype size');
-  await compactLoaderPage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 8500);
+  await compactLoaderPage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 2100);
   assert(await compactLoaderPage.locator('.loader-core').evaluate(element => Number(getComputedStyle(element).opacity)) >= .99, 'The final identity appears on phone screens before the film exits');
-  await compactLoaderPage.screenshot({ path: 'artifacts/acceptance/wordmark-loading-mobile.png' });
+  await compactLoaderPage.screenshot({ path: acceptanceArtifact('wordmark-loading-mobile.png') });
   const compactExit = await compactExitPromise;
-  assert(compactExit.visualAge >= 10000, `Compact loader remains fully visible for a full 10 seconds after assembly (${Math.round(compactExit.visualAge)} ms)`);
-  assert(compactExit.bootAge >= compactExit.visualAge && compactExit.bootAge < 15000, `Compact first visit completes within the loader's 15-second watchdog (${Math.round(compactExit.bootAge)} ms)`);
+  assert(compactExit.visualAge >= 2400, `Compact loader receives the full 2.4-second intro (${Math.round(compactExit.visualAge)} ms)`);
+  assert(compactExit.bootAge >= compactExit.visualAge && compactExit.bootAge < 8000, `Compact first visit completes before the 8-second watchdog (${Math.round(compactExit.bootAge)} ms)`);
   assert.deepEqual(compactExit.markSize, compactScene.markSize, 'Compact prototype mark stays the same size into its fade');
   await compactLoaderPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'));
   await compactLoaderContext.close();
@@ -425,8 +543,8 @@ try {
   });
   const landscapeLoadingSize = await landscapeSize();
   assert.deepEqual(landscapeLoadingSize, { width: 38, height: 40 }, 'Short landscape composition uses its compact brand mark while loading');
-  await landscapePage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 8500);
-  await landscapePage.screenshot({ path: 'artifacts/acceptance/wordmark-loading-landscape.png' });
+  await landscapePage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 2100);
+  await landscapePage.screenshot({ path: acceptanceArtifact('wordmark-loading-landscape.png') });
   assert.deepEqual((await landscapeExit).markSize, landscapeLoadingSize, 'Short landscape brand mark does not resize when the intro begins to fade');
   await landscapeContext.close();
 
@@ -438,7 +556,10 @@ try {
   await texturePage.route('**/intro/*.png', async route => { textureRequests++; await texturesHeld; await route.continue(); });
   await texturePage.goto(`${base}/?intro=replay`, { waitUntil: 'domcontentloaded' });
   await texturePage.waitForFunction(() => document.querySelectorAll('.ascii-sprite').length === 4);
-  await texturePage.waitForTimeout(300);
+  // Wait for the observed requests rather than a fixed 300ms scheduling window.
+  // Slow CI/parallel local checks can delay CSS/layout and request interception.
+  const textureRequestDeadline = Date.now() + 5000;
+  while (textureRequests < 4 && Date.now() < textureRequestDeadline) await texturePage.waitForTimeout(25);
   assert(textureRequests >= 4, 'The real texture requests are held before decode');
   assert.equal(await texturePage.locator('html').getAttribute('data-boot-visual-started'), null, 'The film cannot consume its timeline while textures are unavailable');
   assert(await texturePage.locator('.boot-loader').evaluate(element => element.getAnimations({ subtree: true }).every(animation => animation.playState === 'paused')), 'Every film clock stays paused while textures load');
@@ -452,7 +573,7 @@ try {
   await brokenTexturePage.route('**/intro/hand-left.png', route => route.fulfill({ status: 404, body: '' }));
   await brokenTexturePage.goto(`${base}/?intro=replay`, { waitUntil: 'domcontentloaded' });
   await brokenTexturePage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'), null, { timeout: 5000 });
-  assert.equal(await brokenTexturePage.locator('#site-content').evaluate(element => element.inert), false, 'A failed texture immediately releases the page instead of leaving a blank ten-second film');
+  assert.equal(await brokenTexturePage.locator('#site-content').evaluate(element => element.inert), false, 'A failed texture immediately releases the page instead of leaving a blank intro film');
   await brokenTextureContext.close();
 
   const reducedLoaderContext = await browser.newContext({ reducedMotion: 'reduce' });
@@ -470,7 +591,7 @@ try {
   assert.equal(await reducedLoaderPage.locator('.boot-loader').evaluate(element => getComputedStyle(element).display), 'none', 'Reduced-motion users do not receive a static overlay delay');
   assert.equal(await reducedLoaderPage.locator('.loader-core').evaluate(element => getComputedStyle(element).borderStyle), 'none', 'The wordmark loader uses the official open composition without a framed card');
   assert(await reducedLoaderPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Reduced-motion page has no horizontal overflow at 320px');
-  await reducedLoaderPage.screenshot({ path: 'artifacts/acceptance/reduced-motion-dark-mobile.png' });
+  await reducedLoaderPage.screenshot({ path: acceptanceArtifact('reduced-motion-dark-mobile.png') });
   releaseReducedScripts();
   await reducedLoaderPage.waitForLoadState('load');
   assert.equal(await reducedLoaderPage.locator('html').getAttribute('data-boot'), null, 'Hydrating later does not reintroduce the reduced-motion loader');
@@ -551,13 +672,13 @@ try {
     delete globalThis.__idealabSceneHold;
   });
   await delayedVisualPage.waitForFunction(() => Number(document.documentElement.dataset.bootVisualStarted) > 0, null, { timeout: 10000 });
-  await delayedVisualPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', null, { timeout: 16000 });
+  await delayedVisualPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', null, { timeout: 10000 });
   const delayedVisualTiming = await delayedVisualPage.evaluate(() => ({
     bootAge: performance.now() - Number(document.documentElement.dataset.bootStarted),
     visualAge: performance.now() - Number(document.documentElement.dataset.bootVisualStarted),
   }));
-  assert(delayedVisualTiming.bootAge > 15000, `Delayed scene readiness does not truncate the film at the former 15-second cutoff (${Math.round(delayedVisualTiming.bootAge)} ms)`);
-  assert(delayedVisualTiming.visualAge >= 10000, `The complete script still receives ten seconds after delayed readiness (${Math.round(delayedVisualTiming.visualAge)} ms)`);
+  assert(delayedVisualTiming.bootAge > 6000, `Delayed scene readiness starts the intro only after CSS is ready (${Math.round(delayedVisualTiming.bootAge)} ms)`);
+  assert(delayedVisualTiming.visualAge >= 2400, `The complete script still receives the full intro after delayed readiness (${Math.round(delayedVisualTiming.visualAge)} ms)`);
   await delayedVisualPage.locator('.boot-loader').waitFor({ state: 'hidden' });
   await delayedVisualContext.close();
 
@@ -570,13 +691,13 @@ try {
   await watchdogPage.locator('.boot-loader').waitFor({ state: 'visible' });
   await watchdogPage.waitForFunction(() => document.getElementById('site-content')?.inert === true);
   const watchdogStart = await watchdogPage.evaluate(() => Number(document.documentElement.dataset.bootStarted));
-  await watchdogPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', { timeout: 18000 });
+  await watchdogPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', { timeout: 10000 });
   const visibleNoHydrationTiming = await watchdogPage.evaluate(start => ({
     bootAge: performance.now() - start,
     visualAge: performance.now() - Number(document.documentElement.dataset.bootVisualStarted),
   }), watchdogStart);
-  assert(visibleNoHydrationTiming.visualAge >= 10000, `The inline fallback preserves 10 seconds of visible motion even without hydration (${Math.round(visibleNoHydrationTiming.visualAge)} ms)`);
-  assert(visibleNoHydrationTiming.bootAge < 20000, `A visible loader still exits before the no-visual safety bound (${Math.round(visibleNoHydrationTiming.bootAge)} ms)`);
+  assert(visibleNoHydrationTiming.visualAge >= 2400, `The inline fallback preserves the complete intro even without hydration (${Math.round(visibleNoHydrationTiming.visualAge)} ms)`);
+  assert(visibleNoHydrationTiming.bootAge < 8000, `A visible loader exits before the 8-second startup watchdog (${Math.round(visibleNoHydrationTiming.bootAge)} ms)`);
   await watchdogPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'));
   assert.equal(await watchdogPage.locator('#site-content').evaluate(element => element.inert), false, 'The no-hydration watchdog always releases page inertness');
   await watchdogPage.keyboard.press('Tab');
@@ -605,9 +726,9 @@ try {
   await noVisualCssIntercepted;
   const noVisualStart = await noVisualPage.evaluate(() => Number(document.documentElement.dataset.bootStarted));
   await noVisualPage.waitForFunction(() => !Number(document.documentElement.dataset.bootVisualStarted), null, { timeout: 1000 });
-  await noVisualPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'), { timeout: 22500 });
+  await noVisualPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'), { timeout: 10000 });
   const noVisualElapsed = await noVisualPage.evaluate(start => performance.now() - start, noVisualStart);
-  assert(noVisualElapsed >= 20000 && noVisualElapsed < 22000, `The no-visual fallback releases within its bounded 20-second watchdog (${Math.round(noVisualElapsed)} ms)`);
+  assert(noVisualElapsed >= 8000 && noVisualElapsed < 10000, `The no-visual fallback releases within its bounded 8-second watchdog (${Math.round(noVisualElapsed)} ms)`);
   assert.equal(await noVisualPage.locator('#site-content').evaluate(element => element.inert), false, 'The no-visual fallback always releases page inertness');
   assert.equal(await noVisualPage.locator('.boot-loader').evaluate(element => getComputedStyle(element).display), 'none', 'The failed-CSS fallback stays hidden after its watchdog releases the page');
   releaseNoVisualScripts();
@@ -623,7 +744,7 @@ try {
     await fallbackPage.goto(base, { waitUntil: 'commit' });
     const fallbackSkip = fallbackPage.getByRole('button', { name: 'Skip intro' });
     await fallbackSkip.waitFor({ state: 'visible' });
-    assert(await fallbackSkip.evaluate(element => element.getBoundingClientRect().height) >= 44, `Failed-CSS Skip retains a touch target at ${width}px`);
+    assert(await fallbackSkip.evaluate(element => element.getBoundingClientRect().height) >= 48, `Failed-CSS Skip retains a 48px touch target at ${width}px`);
     assert.equal(await fallbackPage.locator('.loader-ascii').evaluate(element => getComputedStyle(element).display), 'none', 'Unstyled film layers are suppressed while scene CSS is unavailable');
     await fallbackSkip.click();
     await fallbackPage.locator('.boot-loader').waitFor({ state: 'hidden' });
@@ -686,7 +807,7 @@ try {
   assert.equal(await noScriptPage.locator('.ticker-run').nth(1).evaluate(element => getComputedStyle(element).display), 'none', 'Static tickers hide the duplicated visual copy');
   await noScriptPage.setViewportSize({ width: 320, height: 667 });
   assert(await noScriptPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Static no-JavaScript ticker rows have no horizontal overflow at 320px');
-  await noScriptPage.screenshot({ path: 'artifacts/acceptance/home-tickers-nojs-320.png' });
+  await noScriptPage.screenshot({ path: acceptanceArtifact('home-tickers-nojs-320.png') });
   await noScriptPage.setViewportSize({ width: 375, height: 667 });
   assert(await noScriptPage.getByRole('navigation', { name: 'Mobile primary navigation' }).isVisible(), 'Mobile destinations remain available without JavaScript');
   await noScriptPage.getByRole('navigation', { name: 'Mobile primary navigation' }).getByRole('link', { name: 'Lab', exact: true }).click();
@@ -704,6 +825,13 @@ try {
     assert(await page.evaluate(() => getComputedStyle(document.body).backgroundColor !== 'rgba(0, 0, 0, 0)'), 'The global theme stylesheet must be applied');
     assert.match(await page.title(), /IDEALAB MEC/);
     assert.equal(await page.locator('main').count(), 1);
+    if (width <= 600) {
+      const headerSignIn = await page.locator('.site-header .header-signin').boundingBox();
+      assert(headerSignIn && headerSignIn.height >= 48, `Public sign-in remains a 48px touch target at ${width}px`);
+      const visibleThemeToggle = page.locator('.theme-toggle:visible').first();
+      const themeBounds = await visibleThemeToggle.boundingBox();
+      assert(themeBounds && themeBounds.width >= 48 && themeBounds.height >= 48, `Public theme control remains a 48px touch target at ${width}px`);
+    }
     assert.equal(await page.getByText('THE MAKER SPIRIT, AT MEC.', { exact: true }).count(), 0);
     assert.equal(await page.locator('.hero-footnote').count(), 0);
     assert.equal(await page.locator('.facility-card').count(), 3, 'Homepage shows three curated facility highlights');
@@ -796,6 +924,7 @@ try {
     assert.equal(await page.getByRole('button', { name: /automatic motion/i }).count(), 1, 'A single accessible motion control is available in the footer');
     assert.equal(await page.getByRole('button', { name: /automatic motion/i }).getAttribute('aria-controls'), 'maker-ticker past-events-carousel quote-ticker', 'The motion control identifies all automatic motion regions');
     assert.equal(await page.locator('.past-event-slide').count(), 4, 'The event carousel contains four archive cards');
+    assert.equal(await page.locator('.past-event-slide[aria-hidden="true"] img[loading="lazy"]').count(), 3, 'Inactive archive photos use browser lazy loading');
     const eventWindow = await page.locator('.event-carousel-window').boundingBox();
     const activeEventImage = await page.locator('.past-event-slide[aria-hidden="false"] .event-slide-image').boundingBox();
     assert(eventWindow && activeEventImage && activeEventImage.x < eventWindow.x + eventWindow.width && activeEventImage.x + activeEventImage.width > eventWindow.x, 'The active event image remains inside the visible carousel window');
@@ -817,10 +946,10 @@ try {
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.locator('.hero-copy').evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `No horizontal overflow at ${width}px`);
-    await page.screenshot({ path: `artifacts/acceptance/home-${width}.png`, fullPage: true });
-    await page.locator('.editorial-posters').screenshot({ path: `artifacts/acceptance/editorial-posters-${width}.png` });
-    await page.locator('.about-section').screenshot({ path: `artifacts/acceptance/about-lockup-${width}.png` });
-    if (width === 1440) await page.screenshot({ path: 'artifacts/acceptance/home-hero-1440.png' });
+    await page.screenshot({ path: acceptanceArtifact(`home-${width}.png`), fullPage: true });
+    await page.locator('.editorial-posters').screenshot({ path: acceptanceArtifact(`editorial-posters-${width}.png`) });
+    await page.locator('.about-section').screenshot({ path: acceptanceArtifact(`about-lockup-${width}.png`) });
+    if (width === 1440) await page.screenshot({ path: acceptanceArtifact('home-hero-1440.png') });
     if (width === 320) {
       const motionViewport = page.locator('.maker-ticker-content');
       await motionViewport.focus();
@@ -867,7 +996,7 @@ try {
   assert.equal(await eventCarousel.locator('.event-carousel-status').textContent(), reducedMotionEventStatus, 'Reduced-motion preference disables event-carousel autoplay');
   assert.deepEqual(await page.locator('.maker-ticker-content .ticker-run').first().locator('.ticker-item').allTextContents(), ['AICTE × COGNICOR × MEC', 'Established in 2022', 'Engage · Explore · Experience · Express · Excel', 'From idea to prototype', 'Workshops · Training · Multidisciplinary STEM'], 'Reduced-motion visitors can read every top ticker highlight');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Reduced-motion ticker layout has no horizontal overflow');
-  await page.screenshot({ path: 'artifacts/acceptance/home-tickers-reduced-motion-320.png' });
+  await page.screenshot({ path: acceptanceArtifact('home-tickers-reduced-motion-320.png') });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: 375, height: 900 });
   await page.goto(base);
@@ -894,8 +1023,8 @@ try {
     assert.equal(await page.locator('.maker-ticker-band').evaluate(element => getComputedStyle(element).color), 'rgb(5, 5, 5)', 'Dark ticker keeps high-contrast black lettering');
     assert.equal(await page.locator('.principles-strip').evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(11, 11, 11)', 'Dark section strip uses neutral black');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `No dark-mode horizontal overflow at ${width}px`);
-    await page.screenshot({ path: `artifacts/acceptance/home-dark-${width}.png`, fullPage: true });
-    if (width === 1440) await page.screenshot({ path: 'artifacts/acceptance/home-dark-hero-1440.png' });
+    await page.screenshot({ path: acceptanceArtifact(`home-dark-${width}.png`), fullPage: true });
+    if (width === 1440) await page.screenshot({ path: acceptanceArtifact('home-dark-hero-1440.png') });
   }
   await page.evaluate(() => localStorage.removeItem('idealab-mec:theme'));
   await page.reload();
@@ -985,11 +1114,12 @@ try {
   await page.setViewportSize({ width: 800, height: 667 });
   assert(await mobileNavigation.isVisible(), 'Mobile top navigation remains available at its exact CSS breakpoint');
   await page.setViewportSize({ width: 375, height: 667 });
-  await page.screenshot({ path: 'artifacts/acceptance/navigation-mobile-closed.png' });
+  await page.screenshot({ path: acceptanceArtifact('navigation-mobile-closed.png') });
   await page.goto(base + '/?error=invalid_request&error_code=bad_oauth_state&error_description=external-copy-must-not-render');
   await page.waitForURL(base + '/sign-in?notice=oauth-expired');
-  assert(await page.getByRole('status').getByText(/This Google sign-in attempt expired/).isVisible(), 'expired provider state offers a fresh sign-in instead of silently landing on Home');
-  assert.equal((await page.locator('main').innerText()).includes('external-copy-must-not-render'), false, 'external error descriptions are not reflected');
+  await page.getByRole('status').getByText(/This Google sign-in attempt expired/).waitFor();
+  assert.equal((await page.locator('main').innerText()).includes('external-copy-must-not-render'), false, 'External error descriptions are omitted');
+  assert(await page.getByRole('button', { name: 'Sign in', exact: true }).isDisabled(), 'Expired-attempt feedback does not enable gated sign-in');
   await page.goto(base + '/sign-in');
   await page.getByRole('heading', { name: 'Sign in' }).waitFor();
   await page.locator('#auth-pixel-background[data-drawn="true"]').waitFor();
@@ -998,11 +1128,17 @@ try {
   const resumeBackground = page.getByRole('button', { name: 'Resume background motion', exact: true });
   if (await resumeBackground.count()) await resumeBackground.click();
   assert.equal(await page.locator('#auth-pixel-background').getAttribute('data-renderer'), 'webgl', 'reference dot field uses the real GPU shader');
-  const backgroundFrame = async () => (await page.screenshot({ clip: { x: 0, y: 0, width: 64, height: 64 } })).toString('base64');
+  const backgroundFrame = async () => (await page.screenshot({ clip: { x: 0, y: 170, width: 14, height: 400 } })).toString('base64');
   const movingFrame = await backgroundFrame();
-  await page.waitForTimeout(250);
-  assert.notEqual(await backgroundFrame(), movingFrame, 'visible shader particles change between rendered frames');
+  let changed = false;
+  const motionDeadline = Date.now() + 3000;
+  while (!changed && Date.now() < motionDeadline) {
+    await page.waitForTimeout(150);
+    changed = await backgroundFrame() !== movingFrame;
+  }
+  assert(changed, 'visible shader particles change between rendered frames');
   await page.getByRole('button', { name: 'Pause background motion', exact: true }).click();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const pausedFrame = await backgroundFrame();
   await page.waitForTimeout(180);
   assert.equal(await backgroundFrame(), pausedFrame, 'auth dot field pauses with the site motion preference');
@@ -1034,13 +1170,13 @@ try {
   assert(await page.getByText(/Student account access is being prepared/i).filter({ visible: true }).isVisible());
   assert.equal(await page.getByText('Sign-in is unavailable in this release. Contact the lab team for account-access information.', { exact: true }).count(), 0, 'Stale sign-in warning is removed');
   assert(await page.getByRole('link', { name: 'Forgot password?' }).isVisible(), 'Sign-in offers a direct recovery path');
-  await page.getByRole('button', { name: 'Create a new account' }).click();
+  await page.getByRole('link', { name: 'Create a new account' }).click();
   await page.getByRole('heading', { name: 'Create your account' }).waitFor();
   assert.equal(await page.locator('.auth-grid').getAttribute('data-auth-view'), 'create-account', 'The login card flips to account creation');
-  await page.getByRole('button', { name: 'Back to sign in' }).click();
+  await page.getByRole('link', { name: 'Back to sign in' }).click();
   await page.getByRole('heading', { name: 'Sign in' }).waitFor();
   assert.equal(await page.locator('.public-mobile-topnav').count(), 0, 'Auth routes do not inherit the website bottom navigation');
-  await page.screenshot({ path: 'artifacts/acceptance/sign-in-mobile.png', fullPage: true });
+  await page.screenshot({ path: acceptanceArtifact('sign-in-mobile.png'), fullPage: true });
   for (const route of ['sign-in', 'sign-up']) {
     for (const theme of ['light', 'dark']) {
       for (const width of [320, 768, 1440]) {
@@ -1049,7 +1185,7 @@ try {
         await setTheme(page, theme);
         assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${route} fits ${width}px in ${theme}`);
-        await page.screenshot({ path: `artifacts/acceptance/${route}-${theme}-${width}.png`, fullPage: true });
+        await page.screenshot({ path: acceptanceArtifact(`${route}-${theme}-${width}.png`), fullPage: true });
       }
     }
   }
@@ -1069,6 +1205,9 @@ try {
         assert(await page.evaluate(() => getComputedStyle(document.body).backgroundColor !== 'rgba(0, 0, 0, 0)'), route + ' must load the global theme stylesheet');
         assert(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1), route + ' fits ' + viewport.width + 'x' + viewport.height + ' in ' + theme);
         assert.equal(await page.locator('.auth-card').evaluate(card => getComputedStyle(card).flexDirection), 'column', 'Account form keeps its normal stacked layout');
+        const authPhoto = route === 'sign-in' ? '/facilities/ultimaker.png' : '/events/raspberry-pi-workshop.jpg';
+        assert((await page.locator('.auth-story .auth-photo-cutout img').getAttribute('src')).includes(encodeURIComponent(authPhoto)), 'Auth poster uses its distinct lab or event photograph');
+        assert(await page.locator('.auth-poster-burst').count() >= 1, 'Auth artwork includes original decorative graphics');
         if (route === 'sign-in') {
           assert(await page.getByRole('button', {name:'Continue with Google'}).isDisabled(), 'Unverified Google activation stays disabled');
           assert(await contrastAgainst(page, '.auth-label-row a', '.auth-card') >= 4.5, 'The recovery link is readable against the sign-in card in both themes');
@@ -1091,16 +1230,107 @@ try {
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${route} fits ${width}px in ${theme} mode`);
         assert(await page.locator('.theme-toggle').isVisible(), `${route} keeps the direct theme toggle visible`);
         assert.equal(await page.locator('meta[name="robots"]').getAttribute('content'), 'noindex, nofollow');
-        if (width === 320) await page.screenshot({ path: `artifacts/acceptance/${route}-${theme}-320.png`, fullPage: true });
+        if (width === 320) await page.screenshot({ path: acceptanceArtifact(`${route}-${theme}-320.png`), fullPage: true });
       }
     }
   }
   await page.goto(base + '/sign-up');
   await page.getByRole('heading', { name: 'Create your account' }).waitFor();
   assert(await page.getByRole('button', { name: 'Create account', exact: true }).isDisabled(), 'Registration remains gated until the shared backend passes validation');
-  assert.equal(await page.getByText(/contact the lab team/i).count(), 0, 'Signup does not redirect account creation to a contact link');
-  await page.getByRole('button', { name: 'Back to sign in' }).click();
+  const signupSupportLink = page.getByRole('link', { name: /contact the lab team/i });
+  assert(await signupSupportLink.isVisible(), 'Signup gives visitors a support path while account creation is gated');
+  assert.equal(await signupSupportLink.getAttribute('href'), 'mailto:idealab@mec.ac.in');
+  assert((await signupSupportLink.boundingBox())?.height >= 48, 'Signup support link has a 48px touch target');
+  await page.getByRole('link', { name: 'Back to sign in' }).click();
   await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  const signInSupportLink = page.getByRole('link', { name: 'Contact the lab team' });
+  assert(await signInSupportLink.isVisible(), 'Sign-in also gives visitors a support path while account access is gated');
+  assert((await signInSupportLink.boundingBox())?.height >= 48, 'Sign-in support link has a 48px touch target');
+  for (const route of ['sign-in', 'sign-up']) {
+    for (const theme of ['light', 'dark']) {
+      for (const viewport of [{ width: 320, height: 568 }, { width: 844, height: 390 }]) {
+        for (const fontSize of ['100%', '200%']) {
+          await page.setViewportSize(viewport);
+          await page.goto(`${base}/${route}`);
+          await setTheme(page, theme);
+          await page.locator('.brand-loader').waitFor({ state: 'hidden' });
+          await page.evaluate(async size => {
+            document.documentElement.style.fontSize = size;
+            await document.fonts.ready;
+          }, fontSize);
+          const supportLink = page.getByRole('link', { name: 'Contact the lab team' });
+          const layout = await supportLink.evaluate(link => {
+            const note = link.closest('.auth-support-note');
+            const card = link.closest('.auth-card');
+            const linkRect = link.getBoundingClientRect();
+            const noteRect = note.getBoundingClientRect();
+            const cardRect = card.getBoundingClientRect();
+            return {
+              documentWidth: document.documentElement.scrollWidth,
+              viewportWidth: innerWidth,
+              documentHeight: document.documentElement.scrollHeight,
+              viewportHeight: innerHeight,
+              link: { left: linkRect.left, right: linkRect.right, top: linkRect.top, bottom: linkRect.bottom, height: linkRect.height },
+              note: { left: noteRect.left, right: noteRect.right, overflow: note.scrollWidth > note.clientWidth + 1 },
+              card: { left: cardRect.left, right: cardRect.right, top: cardRect.top, bottom: cardRect.bottom },
+            };
+          });
+          assert.equal(layout.documentWidth <= layout.viewportWidth, true, `${route} ${theme} ${fontSize} ${viewport.width}x${viewport.height} has no horizontal overflow: ${JSON.stringify(layout)}`);
+          assert.equal(layout.note.overflow, false, `${route} ${theme} ${fontSize} support note wraps within its own width: ${JSON.stringify(layout)}`);
+          assert.equal(layout.link.height >= 48, true, `${route} ${theme} ${fontSize} support link retains its 48px touch target`);
+          assert.equal(layout.note.left >= layout.card.left && layout.note.right <= layout.card.right, true, `${route} ${theme} ${fontSize} support note stays inside the card`);
+          assert.equal(layout.link.left >= layout.card.left && layout.link.right <= layout.card.right, true, `${route} ${theme} ${fontSize} support link stays inside the card`);
+          if (layout.card.bottom > layout.viewportHeight) {
+            assert(layout.documentHeight > layout.viewportHeight, `${route} ${theme} ${fontSize} enlarged content can scroll vertically`);
+            const canScroll = await page.evaluate(() => {
+              const root = document.documentElement;
+              const previousBehavior = root.style.scrollBehavior;
+              root.style.scrollBehavior = 'auto';
+              window.scrollTo(0, root.scrollHeight);
+              const moved = window.scrollY > 0;
+              window.scrollTo(0, 0);
+              root.style.scrollBehavior = previousBehavior;
+              return moved;
+            });
+            assert.equal(canScroll, true, `${route} ${theme} ${fontSize} enlarged content responds to vertical scrolling`);
+          }
+
+          await page.evaluate(() => {
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          });
+          let keyboardFocused = false;
+          for (let tab = 0; tab < 24 && !keyboardFocused; tab++) {
+            await page.keyboard.press('Tab');
+            keyboardFocused = await supportLink.evaluate(link => link === document.activeElement);
+          }
+          assert.equal(keyboardFocused, true, `${route} ${theme} ${fontSize} support link is reachable with Tab`);
+          const focus = await supportLink.evaluate(link => {
+            const rect = link.getBoundingClientRect();
+            const cardRect = link.closest('.auth-card').getBoundingClientRect();
+            const style = getComputedStyle(link);
+            const extent = Number.parseFloat(style.outlineWidth) + Math.max(0, Number.parseFloat(style.outlineOffset) || 0);
+            return {
+              visible: rect.top >= extent && rect.bottom + extent <= innerHeight,
+              horizontallyVisible: rect.left >= extent && rect.right + extent <= innerWidth,
+              outlineStyle: style.outlineStyle,
+              outlineWidth: Number.parseFloat(style.outlineWidth),
+              extent,
+              link: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+              card: { left: cardRect.left, right: cardRect.right, top: cardRect.top, bottom: cardRect.bottom },
+            };
+          });
+          assert.equal(focus.visible, true, `${route} ${theme} ${fontSize} focused support link is brought into view`);
+          assert.equal(focus.horizontallyVisible, true, `${route} ${theme} ${fontSize} focused support link remains inside the viewport`);
+          assert.notEqual(focus.outlineStyle, 'none', `${route} ${theme} ${fontSize} keyboard focus has a visible outline`);
+          assert(focus.outlineWidth >= 2, `${route} ${theme} ${fontSize} focus outline is at least 2px wide`);
+          assert(focus.link.left - focus.extent >= focus.card.left && focus.link.right + focus.extent <= focus.card.right,
+            `${route} ${theme} ${fontSize} complete focus ring stays inside the card: ${JSON.stringify(focus)}`);
+          assert(focus.link.top - focus.extent >= focus.card.top && focus.link.bottom + focus.extent <= focus.card.bottom,
+            `${route} ${theme} ${fontSize} complete focus ring stays inside the card vertically: ${JSON.stringify(focus)}`);
+        }
+      }
+    }
+  }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base + '/design/onboarding');
   await page.getByRole('heading', { name: 'Tell us a little about yourself.' }).waitFor();
@@ -1150,7 +1380,7 @@ try {
     await setTheme(page, theme);
     await page.getByRole('heading', { name: 'Your details' }).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `Onboarding preview fits ${width}px in ${theme} mode`);
-    await page.screenshot({ path: `artifacts/acceptance/onboarding-preview-${width}-${theme}.png`, fullPage: true, animations: 'disabled' });
+    await page.screenshot({ path: acceptanceArtifact(`onboarding-preview-${width}-${theme}.png`), fullPage: true, animations: 'disabled' });
   }
   const noJsContext = await browser.newContext({ javaScriptEnabled: false });
   const noJsPage = await noJsContext.newPage();
@@ -1174,6 +1404,7 @@ try {
     home: 'A home base for your next idea.',
     lab: 'Find your way around the lab.',
     profile: 'Your details, in your control.',
+    'make-borrow': 'Make something. Borrow what helps.',
     projects: 'Projects take shape together.',
     events: 'Make room for what is next.',
     requests: 'Turn an idea into a work request.',
@@ -1182,34 +1413,40 @@ try {
     borrowing: 'Keep shared tools moving.',
     settings: 'Make this space work for you.',
   };
-  const labDestinations = { Overview: 'lab', Requests: 'requests', Borrowing: 'borrowing', Events: 'events', Visits: 'visits', Projects: 'projects' };
+  const labDestinations = { 'Make & borrow': 'make-borrow', Events: 'events', Projects: 'projects' };
   const profileDestinations = { 'Your details': 'profile', Settings: 'settings' };
   async function assertStudentNavigation(screen) {
-    const primary = page.getByRole('navigation', { name: 'Primary workspace navigation', exact: true });
+    const mobile = (page.viewportSize()?.width ?? 1440) <= 850;
+    const primary = page.getByRole('navigation', { name: mobile ? 'Mobile workspace navigation' : 'Primary workspace navigation', exact: true });
     assert(await primary.isVisible(), `${screen} keeps primary navigation visible`);
     assert.deepEqual(await primary.getByRole('link').allTextContents(), ['Home', 'Lab', 'Profile'], 'The workspace has exactly three primary destinations');
-    const group = Object.values(labDestinations).includes(screen) ? 'lab' : Object.values(profileDestinations).includes(screen) ? 'profile' : 'home';
+    const group = ['lab', 'make-borrow', 'requests', 'borrowing', 'visits', 'events', 'projects'].includes(screen) ? 'lab' : Object.values(profileDestinations).includes(screen) ? 'profile' : 'home';
     assert.equal(await primary.locator('a[aria-current]').count(), 1, `${screen} identifies one primary group`);
     for (const id of ['home', 'lab', 'profile']) {
       const link = primary.getByRole('link', { name: id[0].toUpperCase() + id.slice(1), exact: true });
       assert.equal(await link.getAttribute('href'), `/design/student?screen=${id}`);
       assert.equal(await link.getAttribute('aria-current'), group === id ? screen === id ? 'page' : 'location' : null, `${screen} distinguishes the current page from its parent group`);
     }
-    const contextual = group === 'lab' ? labDestinations : group === 'profile' ? profileDestinations : null;
-    assert.equal(await page.locator('.member-context-bar nav').count(), contextual ? 1 : 0, `${screen} exposes contextual navigation only for Lab or Profile`);
+    const contextual = group === 'lab' ? labDestinations : null;
+    const contextualScreen = screen === 'requests' || screen === 'borrowing' ? 'make-borrow' : screen;
+    assert.equal(await page.locator('.member-context-bar nav').count(), 0, `${screen} keeps the Profile pages free of a redundant context strip`);
+    if (screen === 'profile') assert(await page.getByRole('link', { name: 'Workspace settings' }).isVisible(), 'Profile keeps Settings directly reachable');
+    assert.equal(await page.locator('.member-lab-quick-access nav').count(), group === 'lab' ? 1 : 0, `${screen} keeps Lab links inside the Quick access card`);
     if (contextual) {
       const contextNav = page.getByRole('navigation', { name: `${group === 'lab' ? 'Lab' : 'Profile'} pages`, exact: true });
       assert.deepEqual(await contextNav.getByRole('link').allTextContents(), Object.keys(contextual), `${screen} exposes the complete contextual hierarchy`);
-      assert.equal(await contextNav.locator('a[aria-current="page"]').count(), 1, `${screen} marks its exact contextual destination`);
+      assert.equal(await contextNav.locator('a[aria-current="page"]').count(), screen === 'lab' || screen === 'visits' ? 0 : 1, `${screen} marks its exact contextual destination when it has a direct quick link`);
       for (const [label, id] of Object.entries(contextual)) {
         const link = contextNav.getByRole('link', { name: label, exact: true });
         assert(await link.isVisible(), `${label} remains directly reachable without a menu`);
         assert.equal(await link.getAttribute('href'), `/design/student?screen=${id}`);
-        assert.equal(await link.getAttribute('aria-current'), screen === id ? 'page' : null);
+        assert.equal(await link.getAttribute('aria-current'), contextualScreen === id ? 'page' : null);
       }
     }
     assert.equal(await page.locator('.member-notifications').getAttribute('aria-current'), screen === 'notifications' ? 'page' : null, 'Notifications has its own exact selected state');
-    assert.equal(await page.locator('.member-sidebar, .student-preview-sidebar, .student-preview-sidebar-toggle, .student-preview-mobile-nav, .member-mobile-more, .member-mobile-more-links').count(), 0, 'No sidebar, bottom rail or More menu remains');
+    assert.equal(await page.locator('.member-sidebar, .student-preview-sidebar, .student-preview-sidebar-toggle, .student-preview-mobile-nav, .member-mobile-more, .member-mobile-more-links').count(), 0, 'No sidebar or More menu remains');
+    assert.equal(await page.locator('.member-bottom-nav').isVisible(), mobile, 'Mobile workspaces use the bottom navigation and hide it on desktop');
+    assert.equal(await page.locator('.member-primary-nav').isVisible(), !mobile, 'Desktop top-level navigation is hidden on mobile');
   }
   const studentDataRequests = [];
   page.on('request', request => {
@@ -1253,7 +1490,7 @@ try {
       }
     }
     await skeletonPage.setViewportSize({ width: theme === 'light' ? 390 : 1440, height: 900 });
-    await skeletonPage.screenshot({ path: `artifacts/acceptance/member-skeletons-${theme}-${theme === 'light' ? 'mobile' : 'desktop'}.png`, fullPage: true, animations: 'disabled' });
+    await skeletonPage.screenshot({ path: acceptanceArtifact(`member-skeletons-${theme}-${theme === 'light' ? 'mobile' : 'desktop'}.png`), fullPage: true, animations: 'disabled' });
   }
   await skeletonPage.emulateMedia({ reducedMotion: 'reduce' });
   assert(await skeletonPage.locator('.member-loading__line').evaluateAll(elements => elements.every(element => getComputedStyle(element).animationName === 'none')), 'Skeleton shimmer is disabled for reduced-motion users');
@@ -1286,7 +1523,7 @@ try {
   await setTheme(page, 'light');
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(50);
-  await page.screenshot({ path: 'artifacts/acceptance/student-workspace-home-desktop.png', fullPage: true, animations: 'disabled' });
+  await page.screenshot({ path: acceptanceArtifact('student-workspace-home-desktop.png'), fullPage: true, animations: 'disabled' });
   await page.locator('.member-notifications').click();
   await page.getByRole('heading', { name: studentScreens.notifications, exact: true }).waitFor();
   assert.match(page.url(), /screen=notifications$/, 'Top-right notifications shortcut opens the notification destination');
@@ -1330,7 +1567,7 @@ try {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${screen} fits ${width}px without horizontal scrolling`);
       await assertStudentNavigation(screen);
       assert(await page.locator('.member-notifications').isVisible(), `${screen} retains top-right notifications at ${width}px`);
-      assert(await page.locator('.member-primary-nav a, .member-context-bar a').evaluateAll(links => links.every(link => { const rect = link.getBoundingClientRect(); return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth + 1; })), `${screen} navigation retains visible 44px touch targets at ${width}px`);
+      assert(await page.locator('.member-bottom-nav a:visible, .member-primary-nav a:visible, .member-context-bar a:visible, .member-lab-quick-access a:visible').evaluateAll(links => links.every(link => { const rect = link.getBoundingClientRect(); return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth + 1; })), `${screen} navigation retains visible 44px touch targets at ${width}px`);
       if (width > 760 && width <= 980) {
         const detailGrid = page.locator('.student-preview-detail-grid').first();
         if (await detailGrid.count()) assert.equal(await detailGrid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), 1, `Detail cards use a readable single column at ${width}px`);
@@ -1355,7 +1592,8 @@ try {
         const actionColors = await page.locator('.student-preview-outline-link').evaluate(element => ({ theme: document.documentElement.dataset.theme, color: getComputedStyle(element).color, background: getComputedStyle(element).backgroundColor }));
         assert(actionContrast >= 4.5, `${screen} dark feature action remains readable: ${actionContrast}:1 ${JSON.stringify(actionColors)}`);
       }
-      if (await page.locator('.student-preview-text-link').count()) assert(await contrastAgainst(page, '.student-preview-text-link', '.student-preview-content-card') >= 4.5, `${screen} dark inline action remains readable`);
+      const previewTextLinks = await contrastEachAgainst(page, '.student-preview-text-link', '.student-preview-content-card');
+      assert(previewTextLinks.every(ratio => ratio !== null && ratio >= 4.5), `${screen} dark inline actions remain readable: ${JSON.stringify(previewTextLinks)}`);
     }
     if (screen === 'home') {
       await setTheme(page, 'dark');
@@ -1397,16 +1635,25 @@ try {
       assert(await contrastAgainst(page, '.student-preview-field-plan .student-preview-privacy-copy', '.student-preview-field-plan .student-preview-privacy-copy') >= 4.5, 'System-dark admission reminder remains readable');
     }
     await page.setViewportSize({ width: 375, height: 667 });
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.locator('.member-main-column').evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await page.waitForFunction(() => {
+      const column = document.querySelector('.member-main-column');
+      return column && column.scrollTop >= column.scrollHeight - column.clientHeight - 1;
+    });
     const studentFooter = await page.locator('.student-preview-footer').boundingBox();
-    assert(studentFooter && studentFooter.y >= 0 && studentFooter.y + studentFooter.height <= page.viewportSize().height + 1, `${screen} footer remains visible at the document end without a bottom-navigation overlay`);
+    const memberColumn = await page.locator('.member-main-column').boundingBox();
+    const mobileNavigation = await page.locator('.member-bottom-nav').boundingBox();
+    assert(studentFooter && memberColumn && mobileNavigation && studentFooter.y >= memberColumn.y - 1
+      && studentFooter.y + studentFooter.height <= memberColumn.y + memberColumn.height + 1
+      && studentFooter.y + studentFooter.height <= mobileNavigation.y + 1,
+    `${screen} footer remains visible above the bottom navigation after the content column scrolls to its end`);
   }
   await page.setViewportSize({ width: 375, height: 844 });
   await page.goto(base + '/design/student?screen=home');
   await page.getByRole('heading', { name: studentScreens.home, exact: true }).waitFor();
   await setTheme(page, 'light');
   await assertStudentNavigation('home');
-  const homeNav = page.locator('.member-primary-nav > a[aria-current="page"]');
+  const homeNav = page.locator('.member-bottom-nav > a[aria-current="page"]');
   assert.equal(await homeNav.innerText(), 'Home', 'Mobile navigation marks its current anchor');
   assert(await homeNav.evaluate(element => element.getBoundingClientRect().height >= 44), 'Mobile navigation links meet minimum touch height');
   for (const selector of ['.theme-toggle', '.member-notifications']) {
@@ -1414,20 +1661,27 @@ try {
     const minimum = selector === '.theme-toggle' ? 48 : 44;
     assert(bounds && bounds.width >= minimum && bounds.height >= minimum, `${selector} meets its ${minimum}px mobile touch-target goal`);
   }
-  await page.screenshot({ path: 'artifacts/acceptance/student-workspace-home-mobile.png', fullPage: false, animations: 'disabled' });
-  const mobileLabLink = page.getByRole('navigation', { name: 'Primary workspace navigation', exact: true }).getByRole('link', { name: 'Lab', exact: true });
+  await page.screenshot({ path: acceptanceArtifact('student-workspace-home-mobile.png'), fullPage: false, animations: 'disabled' });
+  const mobileLabLink = page.getByRole('navigation', { name: 'Mobile workspace navigation', exact: true }).getByRole('link', { name: 'Lab', exact: true });
   await mobileLabLink.focus();
   assert(await mobileLabLink.evaluate(element => element === document.activeElement), 'Keyboard users can focus the top-level Lab link');
   await page.keyboard.press('Enter');
   await page.getByRole('heading', { name: studentScreens.lab, exact: true }).waitFor();
   await assertStudentNavigation('lab');
-  const borrowingLink = page.getByRole('navigation', { name: 'Lab pages', exact: true }).getByRole('link', { name: 'Borrowing', exact: true });
-  await borrowingLink.focus();
-  assert(await borrowingLink.evaluate(element => element === document.activeElement), 'Keyboard users can focus contextual destinations directly');
+  const makeBorrowLink = page.getByRole('navigation', { name: 'Lab pages', exact: true }).getByRole('link', { name: 'Make & borrow', exact: true });
+  await makeBorrowLink.focus();
+  assert(await makeBorrowLink.evaluate(element => element === document.activeElement), 'Keyboard users can focus contextual destinations directly');
   await page.keyboard.press('Enter');
+  await page.getByRole('heading', { name: studentScreens['make-borrow'], exact: true }).waitFor();
+  await assertStudentNavigation('make-borrow');
+  await page.screenshot({ path: acceptanceArtifact('student-workspace-lab-make-borrow-mobile.png'), fullPage: false, animations: 'disabled' });
+  await page.getByRole('link', { name: 'Borrowing flow preview', exact: true }).click();
   await page.getByRole('heading', { name: studentScreens.borrowing, exact: true }).waitFor();
   await assertStudentNavigation('borrowing');
-  await page.screenshot({ path: 'artifacts/acceptance/student-workspace-lab-borrowing-mobile.png', fullPage: false, animations: 'disabled' });
+  await page.screenshot({ path: acceptanceArtifact('student-workspace-lab-borrowing-mobile.png'), fullPage: false, animations: 'disabled' });
+  await page.goBack();
+  await page.getByRole('heading', { name: studentScreens['make-borrow'], exact: true }).waitFor();
+  await assertStudentNavigation('make-borrow');
   await page.goBack();
   await page.getByRole('heading', { name: studentScreens.lab, exact: true }).waitFor();
   await assertStudentNavigation('lab');
@@ -1444,7 +1698,7 @@ try {
   await page.getByRole('link', { name: 'Workspace settings' }).click();
   await page.getByRole('heading', { name: studentScreens.settings, exact: true }).waitFor();
   await assertStudentNavigation('settings');
-  await page.getByRole('navigation', { name: 'Profile pages', exact: true }).getByRole('link', { name: 'Your details', exact: true }).focus();
+  await page.getByRole('navigation', { name: 'Mobile workspace navigation', exact: true }).getByRole('link', { name: 'Profile', exact: true }).focus();
   await page.keyboard.press('Enter');
   await page.getByRole('heading', { name: studentScreens.profile, exact: true }).waitFor();
   await assertStudentNavigation('profile');
@@ -1455,7 +1709,7 @@ try {
   await page.getByRole('heading', { name: studentScreens.profile, exact: true }).waitFor();
   await setTheme(page, 'dark');
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(0, 0, 0)', 'Student preview keeps the jet-black dark canvas');
-  await page.screenshot({ path: 'artifacts/acceptance/student-workspace-profile-dark-mobile.png', fullPage: true, animations: 'disabled' });
+  await page.screenshot({ path: acceptanceArtifact('student-workspace-profile-dark-mobile.png'), fullPage: true, animations: 'disabled' });
   await page.goto(base + '/design/student?screen=home');
   await page.getByRole('heading', { name: studentScreens.home, exact: true }).waitFor();
   await page.locator('.student-preview-module').last().scrollIntoViewIfNeeded();
@@ -1480,7 +1734,7 @@ try {
       assert(await page.getByRole('heading', { name: 'SolidWorks software', exact: true }).isVisible());
       assert(await page.getByText('This directory does not show live availability or reserve equipment.', { exact: false }).isVisible());
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${theme} facility directory fits ${width}px`);
-      await page.screenshot({ path: `artifacts/acceptance/lab-${theme.toLowerCase()}-${width}.png`, fullPage: true });
+      await page.screenshot({ path: acceptanceArtifact(`lab-${theme.toLowerCase()}-${width}.png`), fullPage: true });
     }
   }
   await page.goto(base + '/explore');
@@ -1488,6 +1742,32 @@ try {
   await page.goto(base + '/events');
   assert.equal(await page.getByText('TRIAD', { exact: true }).count(), 0, 'Individual event records remain outside the public page');
   assert(await page.getByRole('heading', { name: 'A culture of hands-on learning.' }).isVisible());
+  const sitemapResponse = await fetch(`${base}/sitemap.xml`);
+  assert.equal(sitemapResponse.status, 200, 'Public sitemap route responds');
+  const sitemapXml = await sitemapResponse.text();
+  assert.deepEqual([...sitemapXml.matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]), [
+    'https://idealab-mec-web.vercel.app/',
+    'https://idealab-mec-web.vercel.app/explore',
+    'https://idealab-mec-web.vercel.app/lab',
+    'https://idealab-mec-web.vercel.app/projects',
+    'https://idealab-mec-web.vercel.app/events',
+  ], 'Sitemap contains only approved public routes');
+  const robotsResponse = await fetch(`${base}/robots.txt`);
+  assert.equal(robotsResponse.status, 200, 'Robots route responds');
+  assert.match(await robotsResponse.text(), /Sitemap: https:\/\/idealab-mec-web\.vercel\.app\/sitemap\.xml/);
+  for (const [route, titlePart] of [['/', 'IDEALAB MEC — A place to make things happen'], ['/explore', 'Curiosity belongs here.'], ['/lab', 'Meet your making space.'], ['/projects', 'Ideas grow together.'], ['/events', 'Keep learning. Keep making.']]) {
+    await page.goto(base + route);
+    assert((await page.title()).includes(titlePart), `${route} has route-specific title`);
+    assert.equal(await page.locator('meta[name="description"]').count(), 1, `${route} has a description`);
+    assert.equal(await page.locator('meta[property="og:url"]').getAttribute('content'), route === '/' ? 'https://idealab-mec-web.vercel.app' : `https://idealab-mec-web.vercel.app${route}`, `${route} has its canonical share URL`);
+    assert.equal(await page.locator('footer.site-footer').count(), 1, `${route} has the shared public footer`);
+  }
+  const notFoundResponse = await page.goto(base + '/not-a-published-route');
+  assert.equal(notFoundResponse?.status(), 404, 'Unknown route remains an actual 404');
+  assert.equal(await page.locator('.site-header').count(), 1, '404 includes public navigation');
+  assert.equal(await page.locator('footer.site-footer').count(), 1, '404 includes shared public footer');
+  const notFoundRobots = await page.locator('meta[name="robots"]').evaluateAll(elements => elements.map(element => element.getAttribute('content') ?? ''));
+  assert(notFoundRobots.length > 0 && notFoundRobots.every(content => /(^|,\s*)noindex(,|$)/.test(content)), '404 is excluded from indexing');
   await page.setViewportSize({ width: 375, height: 900 });
   await page.goto(base + '/app/requests/new');
   assert.match(page.url(), /\/sign-in\?notice=configuration$/);
@@ -1511,11 +1791,16 @@ try {
   const originalAccountKey = 'idealab-mec:request-draft:v1:design-preview';
   assert.equal(await page.evaluate(key => localStorage.getItem(key), originalAccountKey), null, 'Preview draft is not persisted in local storage');
   assert.equal(await page.evaluate(key => sessionStorage.getItem(key), originalAccountKey), null, 'Preview draft is not persisted in session storage');
-  await page.getByRole('link', { name: 'Return to work requests' }).click();
+  await page.getByRole('link', { name: 'Return to Make & borrow' }).click();
   await page.getByRole('heading', { name: 'Sample prototype fixture', exact: true }).waitFor();
   assert(await page.getByText('BROWSER DRAFT', { exact: true }).isVisible());
   assert(await page.getByText('We can’t check your submitted requests here yet.', { exact: false }).isVisible());
-  await page.screenshot({ path: 'artifacts/acceptance/request-workspace-mobile.png', fullPage: true });
+  const studentBillingFlow = page.getByRole('region', { name: 'What happens after you submit' });
+  assert.deepEqual(await studentBillingFlow.locator('ol > li strong').allTextContents(), [
+    'Review the estimate.', 'Check the final bill.', 'Submit your transaction ID.',
+  ]);
+  assert.equal(await studentBillingFlow.locator('input, button, img').count(), 0, 'Billing wireframe does not expose live payment controls or a QR');
+  await page.screenshot({ path: acceptanceArtifact('request-workspace-mobile.png'), fullPage: true });
   await page.getByRole('button', { name: 'Delete browser draft' }).click();
   assert(await page.getByRole('button', { name: 'Keep draft' }).evaluate(element => element === document.activeElement), 'Delete confirmation focuses safe action');
   await page.getByRole('button', { name: 'Keep draft' }).click();
@@ -1529,6 +1814,13 @@ try {
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   assert.equal(await page.getByLabel('Request title').inputValue(), 'Sample prototype fixture');
   assert.equal(await page.getByLabel('Reference links (optional)').inputValue(), 'https://idealab.mec.ac.in/\nhttps://mec.ac.in/', 'Manual restore replaces unsaved URL text with saved references');
+  await page.getByRole('button', { name: 'Undo restore', exact: true }).click();
+  assert.equal(await page.getByLabel('Reference links (optional)').inputValue(), 'https://unsaved.example/', 'Undo restore recovers the previous unsaved reference text and step');
+  await page.getByRole('button', { name: 'Restore saved draft' }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  assert.equal(await page.getByLabel('Reference links (optional)').inputValue(), 'https://idealab.mec.ac.in/\nhttps://mec.ac.in/', 'Undo leaves the saved draft unchanged');
+  await page.getByLabel('Request title').fill('A new edit after restoring');
+  assert.equal(await page.getByRole('button', { name: 'Undo restore', exact: true }).count(), 0, 'new edits retire the undo snapshot');
   await page.reload();
   await page.getByRole('button', { name: 'Restore saved draft' }).click();
   assert.match(await page.getByRole('status').innerText(), /No saved draft was found/);
@@ -1537,7 +1829,7 @@ try {
   await page.getByLabel('What do you need?').fill('A temporary preview draft for checking deletion and focus handling.');
   await page.getByRole('button', { name: 'Save for later' }).click();
   assert.match(await page.getByRole('status').innerText(), /Draft saved for this preview session/);
-  await page.getByRole('link', { name: 'Return to work requests' }).click();
+  await page.getByRole('link', { name: 'Return to Make & borrow' }).click();
   await page.getByRole('heading', { name: 'Preview delete fixture', exact: true }).waitFor();
   await page.getByRole('link', { name: 'Back to IDEALAB MEC' }).click();
   await page.getByRole('heading', { name: 'Big ideas. Real things. Your move.' }).waitFor();
@@ -1545,7 +1837,7 @@ try {
   await page.getByRole('heading', { name: 'Start with what you have.' }).waitFor();
   assert.equal(await page.evaluate(key => localStorage.getItem(key), originalAccountKey), null, 'Leaving and re-entering the preview clears in-memory drafts');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'Draft preview must fit on mobile');
-  await page.screenshot({ path: 'artifacts/acceptance/request-preview-mobile.png', fullPage: true });
+  await page.screenshot({ path: acceptanceArtifact('request-preview-mobile.png'), fullPage: true });
   await page.goto(base + '/design/request');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByLabel('Request title').fill('Reference validation fixture');
@@ -1599,6 +1891,20 @@ try {
     await page.getByRole('button', { name: label, exact: true }).click();
     assert.equal(await page.getByRole('button', { name: label, exact: true }).getAttribute('aria-pressed'), 'true', `${label} layout announces selection`);
     assert(await page.getByRole('heading', { name: heading, exact: true }).isVisible(), `${label} layout updates its scope description`);
+    const machineFlow = page.getByRole('region', { name: 'From estimate to close' });
+    assert.equal(await machineFlow.count(), label === 'Machine / Room Head' ? 1 : 0, 'Machine workflow belongs only to the Machine Head preview');
+    const eventFlow = page.getByRole('region', { name: 'From draft to registration' });
+    assert.equal(await eventFlow.count(), label === 'Events Head' ? 1 : 0, 'Event workflow belongs only to the Events Head preview');
+    if (label === 'Events Head') {
+      assert.deepEqual(await eventFlow.locator('ol > li strong').allTextContents(), [
+        'Create an event draft.', 'Set registration rules.', 'Publish and manage places.',
+      ]);
+      assert.equal(await eventFlow.locator('button, input, select, textarea').count(), 0, 'Event wireframe exposes no write controls');
+    }
+    if (label === 'Machine / Room Head') {
+      const steps = await machineFlow.locator('ol > li strong').allTextContents();
+      assert.deepEqual(steps, ['Prepare estimate.', 'Wait for student approval.', 'Record actual usage.', 'Verify payment and close.']);
+    }
   }
   assert.deepEqual(await storageSnapshot(page), previewStorage, 'Changing staff layout previews does not persist data');
   assert(await page.getByText('This preview contains no requests, people, counts or machine records.', { exact: false }).isVisible(), 'Inbox is empty without fabricated records');
@@ -1606,15 +1912,15 @@ try {
   for (const width of [320, 375, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Staff preview fits ${width}px without horizontal scrolling`);
-    if (width === 375) await page.screenshot({ path: 'artifacts/acceptance/staff-workspace-mobile.png', fullPage: true });
+    if (width === 375) await page.screenshot({ path: acceptanceArtifact('staff-workspace-mobile.png'), fullPage: true });
   }
   await setTheme(page, 'dark');
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(0, 0, 0)', 'Staff preview keeps the jet-black dark canvas');
   assert(await elementContrast(page, '.staff-preview-state') >= 4.5, 'Not-connected status meets text contrast in dark mode');
-  await page.screenshot({ path: 'artifacts/acceptance/staff-workspace-dark.png', fullPage: true });
+  await page.screenshot({ path: acceptanceArtifact('staff-workspace-dark.png'), fullPage: true });
   await page.setViewportSize({ width: 375, height: 1000 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Dark staff preview fits mobile width');
-  await page.screenshot({ path: 'artifacts/acceptance/staff-workspace-dark-mobile.png', fullPage: true });
+  await page.screenshot({ path: acceptanceArtifact('staff-workspace-dark-mobile.png'), fullPage: true });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await page.locator('.staff-preview-heading').evaluate(element => getComputedStyle(element).animationName), 'none', 'Staff preview entrance respects reduced motion');
   await setTheme(page, 'light');
@@ -1629,6 +1935,7 @@ try {
       if (route !== '/') await accessibilityPage.goto(base + route);
       await accessibilityPage.locator('main').waitFor();
       if (route === '/') await accessibilityPage.getByRole('button', { name: /automatic motion/i }).waitFor();
+      if (route === '/') await checkHomeControls(accessibilityPage, theme);
       await auditAccessibility(accessibilityPage, `${route} (${theme}, 375px)`);
     }
   }
@@ -1637,9 +1944,11 @@ try {
     await accessibilityPage.goto(base);
     await setTheme(accessibilityPage, theme);
     await accessibilityPage.getByRole('button', { name: /automatic motion/i }).waitFor();
+    await checkHomeControls(accessibilityPage, theme);
     await auditAccessibility(accessibilityPage, `/ (${theme}, 1440px)`);
   }
   await accessibilityContext.close();
+  await writeAccessibilityIncompleteReport();
   assert.deepEqual(errors, [], 'No browser runtime errors');
   assert.deepEqual(cspErrors, [], 'CSP allows the application scripts, styles and assets needed for the public journey');
   const offPort = await availablePort();
@@ -1710,7 +2019,7 @@ try {
           assert.equal(await page.locator('#signup-password').getAttribute('minlength'), '8');
           assert(await page.getByRole('button', { name: 'Continue with Google' }).isDisabled(), 'Email signup does not require Google');
         }
-        if (viewport.width === 320) await page.screenshot({ path: `artifacts/acceptance/auth-enabled-${route}-${theme}-320.png`, fullPage: true });
+        if (viewport.width === 320) await page.screenshot({ path: acceptanceArtifact(`auth-enabled-${route}-${theme}-320.png`), fullPage: true });
       }
     }
   }
@@ -1724,9 +2033,9 @@ try {
   }
   await page.goto(`${recoveryBase}/sign-up?notice=signup-invalid`);
   assert(await page.getByText('Enter a valid email address and a password of at least 8 characters.').isVisible());
-  await page.getByRole('button', { name: 'Back to sign in' }).click();
+  await page.getByRole('link', { name: 'Back to sign in' }).click();
   await page.waitForURL('**/sign-in');
-  await page.getByRole('button', { name: 'Create a new account' }).click();
+  await page.getByRole('link', { name: 'Create a new account' }).click();
   await page.waitForURL('**/sign-up');
   await page.reload();
   assert(await page.getByRole('heading', { name: 'Create your account' }).isVisible(), 'Refresh preserves the selected signup card');
@@ -1741,8 +2050,8 @@ try {
 } catch (error) {
   const activePage = browser?.contexts()[0]?.pages()[0];
   if (activePage) {
-    await mkdir('artifacts/acceptance', { recursive: true });
-    await activePage.screenshot({ path: 'artifacts/acceptance/failure.png', fullPage: true }).catch(() => {});
+    await mkdir(acceptanceArtifactDirectory, { recursive: true });
+    await activePage.screenshot({ path: acceptanceArtifact('failure.png'), fullPage: true }).catch(() => {});
     console.error('Public/sample image diagnostics:', await activePage.locator('img').evaluateAll(images => images.map(image => { const rect = image.getBoundingClientRect(); return { src: image.getAttribute('src'), complete: image.complete, width: image.naturalWidth, height: image.naturalHeight, display: getComputedStyle(image).display, visibility: getComputedStyle(image).visibility, loading: image.loading, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, scrollY: window.scrollY }; })));
     for (const asset of ['/brand/mec.png', '/_next/image?url=%2Fbrand%2Fmec.png&w=256&q=75']) {
       try { const response = await fetch(base + asset, { signal: AbortSignal.timeout(10000) }); console.error('Asset response:', asset, response.status, response.headers.get('content-type')); }

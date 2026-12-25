@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { createServer } from 'node:net';
 import { chromium } from 'playwright';
@@ -118,6 +118,20 @@ async function loadPageImages(page) {
   for (const image of await page.locator('img:not(.ticker-track img)').all()) await image.scrollIntoViewIfNeeded();
   await page.waitForFunction(() => [...document.images].every(image => image.complete && image.naturalWidth > 0));
 }
+async function checkHomeControls(page, theme) {
+  for (const name of ['Event carousel controls', 'Choose an event']) {
+    assert.equal(await page.getByRole('group', { name, exact: true }).count(), 1);
+  }
+  const ticker = page.locator('.maker-ticker-content:focus-visible');
+  for (let i = 0; i < 60 && !await ticker.count(); i++) await page.keyboard.press('Tab');
+  assert.equal(await ticker.count(), 1, 'Ticker is keyboard reachable');
+  const ring = await ticker.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.outlineWidth, style.outlineStyle, style.outlineColor];
+  });
+  assert.deepEqual(ring, ['3px', 'solid', theme === 'dark' ? 'rgb(5, 5, 5)' : 'rgb(255, 224, 41)']);
+}
+const accessibilityIncomplete = [];
 async function auditAccessibility(page, label) {
   const result = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -129,6 +143,37 @@ async function auditAccessibility(page, label) {
     nodes: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
   }));
   assert.deepEqual(violations, [], `axe WCAG checks pass for ${label}: ${JSON.stringify(violations)}`);
+  accessibilityIncomplete.push({
+    label,
+    findings: result.incomplete.map(({ id, nodes }) => ({
+      id,
+      targets: nodes.map(({ target }) => target),
+    })),
+  });
+}
+async function writeAccessibilityIncompleteReport() {
+  const incompleteByRule = new Map();
+  for (const snapshot of accessibilityIncomplete) for (const finding of snapshot.findings) {
+    let rule = incompleteByRule.get(finding.id);
+    if (!rule) {
+      rule = { snapshots: new Set(), targets: new Map() };
+      incompleteByRule.set(finding.id, rule);
+    }
+    rule.snapshots.add(snapshot.label);
+    for (const target of finding.targets) rule.targets.set(JSON.stringify(target), target);
+  }
+  const rules = [...incompleteByRule.entries()].map(([id, rule]) => ({
+    id,
+    snapshots: [...rule.snapshots],
+    targets: [...rule.targets.values()],
+  }));
+  const report = {
+    note: 'Axe incomplete findings are manual-review prompts, separate from automated violations.',
+    snapshotCount: accessibilityIncomplete.length,
+    rules,
+  };
+  await writeFile(acceptanceArtifact('accessibility-incomplete.json'), `${JSON.stringify(report, null, 2)}\n`);
+  console.log(`AXE INCOMPLETE (manual review prompts, not violations): ${JSON.stringify({ snapshots: report.snapshotCount, rules })}`);
 }
 async function storageSnapshot(page) {
   return page.evaluate(() => {
@@ -1201,6 +1246,91 @@ try {
   const signInSupportLink = page.getByRole('link', { name: 'Contact the lab team' });
   assert(await signInSupportLink.isVisible(), 'Sign-in also gives visitors a support path while account access is gated');
   assert((await signInSupportLink.boundingBox())?.height >= 48, 'Sign-in support link has a 48px touch target');
+  for (const route of ['sign-in', 'sign-up']) {
+    for (const theme of ['light', 'dark']) {
+      for (const viewport of [{ width: 320, height: 568 }, { width: 844, height: 390 }]) {
+        for (const fontSize of ['100%', '200%']) {
+          await page.setViewportSize(viewport);
+          await page.goto(`${base}/${route}`);
+          await setTheme(page, theme);
+          await page.locator('.brand-loader').waitFor({ state: 'hidden' });
+          await page.evaluate(async size => {
+            document.documentElement.style.fontSize = size;
+            await document.fonts.ready;
+          }, fontSize);
+          const supportLink = page.getByRole('link', { name: 'Contact the lab team' });
+          const layout = await supportLink.evaluate(link => {
+            const note = link.closest('.auth-support-note');
+            const card = link.closest('.auth-card');
+            const linkRect = link.getBoundingClientRect();
+            const noteRect = note.getBoundingClientRect();
+            const cardRect = card.getBoundingClientRect();
+            return {
+              documentWidth: document.documentElement.scrollWidth,
+              viewportWidth: innerWidth,
+              documentHeight: document.documentElement.scrollHeight,
+              viewportHeight: innerHeight,
+              link: { left: linkRect.left, right: linkRect.right, top: linkRect.top, bottom: linkRect.bottom, height: linkRect.height },
+              note: { left: noteRect.left, right: noteRect.right, overflow: note.scrollWidth > note.clientWidth + 1 },
+              card: { left: cardRect.left, right: cardRect.right, top: cardRect.top, bottom: cardRect.bottom },
+            };
+          });
+          assert.equal(layout.documentWidth <= layout.viewportWidth, true, `${route} ${theme} ${fontSize} ${viewport.width}x${viewport.height} has no horizontal overflow: ${JSON.stringify(layout)}`);
+          assert.equal(layout.note.overflow, false, `${route} ${theme} ${fontSize} support note wraps within its own width: ${JSON.stringify(layout)}`);
+          assert.equal(layout.link.height >= 48, true, `${route} ${theme} ${fontSize} support link retains its 48px touch target`);
+          assert.equal(layout.note.left >= layout.card.left && layout.note.right <= layout.card.right, true, `${route} ${theme} ${fontSize} support note stays inside the card`);
+          assert.equal(layout.link.left >= layout.card.left && layout.link.right <= layout.card.right, true, `${route} ${theme} ${fontSize} support link stays inside the card`);
+          if (layout.card.bottom > layout.viewportHeight) {
+            assert(layout.documentHeight > layout.viewportHeight, `${route} ${theme} ${fontSize} enlarged content can scroll vertically`);
+            const canScroll = await page.evaluate(() => {
+              const root = document.documentElement;
+              const previousBehavior = root.style.scrollBehavior;
+              root.style.scrollBehavior = 'auto';
+              window.scrollTo(0, root.scrollHeight);
+              const moved = window.scrollY > 0;
+              window.scrollTo(0, 0);
+              root.style.scrollBehavior = previousBehavior;
+              return moved;
+            });
+            assert.equal(canScroll, true, `${route} ${theme} ${fontSize} enlarged content responds to vertical scrolling`);
+          }
+
+          await page.evaluate(() => {
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          });
+          let keyboardFocused = false;
+          for (let tab = 0; tab < 24 && !keyboardFocused; tab++) {
+            await page.keyboard.press('Tab');
+            keyboardFocused = await supportLink.evaluate(link => link === document.activeElement);
+          }
+          assert.equal(keyboardFocused, true, `${route} ${theme} ${fontSize} support link is reachable with Tab`);
+          const focus = await supportLink.evaluate(link => {
+            const rect = link.getBoundingClientRect();
+            const cardRect = link.closest('.auth-card').getBoundingClientRect();
+            const style = getComputedStyle(link);
+            const extent = Number.parseFloat(style.outlineWidth) + Math.max(0, Number.parseFloat(style.outlineOffset) || 0);
+            return {
+              visible: rect.top >= extent && rect.bottom + extent <= innerHeight,
+              horizontallyVisible: rect.left >= extent && rect.right + extent <= innerWidth,
+              outlineStyle: style.outlineStyle,
+              outlineWidth: Number.parseFloat(style.outlineWidth),
+              extent,
+              link: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+              card: { left: cardRect.left, right: cardRect.right, top: cardRect.top, bottom: cardRect.bottom },
+            };
+          });
+          assert.equal(focus.visible, true, `${route} ${theme} ${fontSize} focused support link is brought into view`);
+          assert.equal(focus.horizontallyVisible, true, `${route} ${theme} ${fontSize} focused support link remains inside the viewport`);
+          assert.notEqual(focus.outlineStyle, 'none', `${route} ${theme} ${fontSize} keyboard focus has a visible outline`);
+          assert(focus.outlineWidth >= 2, `${route} ${theme} ${fontSize} focus outline is at least 2px wide`);
+          assert(focus.link.left - focus.extent >= focus.card.left && focus.link.right + focus.extent <= focus.card.right,
+            `${route} ${theme} ${fontSize} complete focus ring stays inside the card: ${JSON.stringify(focus)}`);
+          assert(focus.link.top - focus.extent >= focus.card.top && focus.link.bottom + focus.extent <= focus.card.bottom,
+            `${route} ${theme} ${fontSize} complete focus ring stays inside the card vertically: ${JSON.stringify(focus)}`);
+        }
+      }
+    }
+  }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base + '/design/onboarding');
   await page.getByRole('heading', { name: 'Tell us a little about yourself.' }).waitFor();
@@ -1805,6 +1935,7 @@ try {
       if (route !== '/') await accessibilityPage.goto(base + route);
       await accessibilityPage.locator('main').waitFor();
       if (route === '/') await accessibilityPage.getByRole('button', { name: /automatic motion/i }).waitFor();
+      if (route === '/') await checkHomeControls(accessibilityPage, theme);
       await auditAccessibility(accessibilityPage, `${route} (${theme}, 375px)`);
     }
   }
@@ -1813,9 +1944,11 @@ try {
     await accessibilityPage.goto(base);
     await setTheme(accessibilityPage, theme);
     await accessibilityPage.getByRole('button', { name: /automatic motion/i }).waitFor();
+    await checkHomeControls(accessibilityPage, theme);
     await auditAccessibility(accessibilityPage, `/ (${theme}, 1440px)`);
   }
   await accessibilityContext.close();
+  await writeAccessibilityIncompleteReport();
   assert.deepEqual(errors, [], 'No browser runtime errors');
   assert.deepEqual(cspErrors, [], 'CSP allows the application scripts, styles and assets needed for the public journey');
   const offPort = await availablePort();

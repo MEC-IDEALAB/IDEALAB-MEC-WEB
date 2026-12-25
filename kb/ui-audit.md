@@ -1,5 +1,49 @@
 # UI audit and corrections
 
+## Current public UI follow-up — 24 December 2026
+
+The first-visit intro now completes in 2.4 seconds, with an 8-second startup
+watchdog and 240 ms fade-out. Public navigation, theme controls, and both the
+styled and fallback Skip intro buttons meet the 48 px touch-target spec, and the
+homepage headline has a stronger minimum size on narrow phones. Sign-in and
+sign-up show a single-line `Need help? Contact the lab team.` mailto link with a
+48 px tap height while account setup is unavailable, tightened to fit
+1366×768 and 320×568 with zero overflow. Keyboard focus is visible on the auth
+and account-setup step headings. The four-act intro checks in
+`scripts/acceptance.mjs` seek the real CSS keyframes deterministically on a held
+preview page while keeping the live first-visit timing, exit, and focus checks
+un-mocked. Local lint, typecheck, 218 boundary tests, 7 event-management tests,
+proxy auth check, `npm audit --audit-level=high` (0 vulnerabilities),
+acceptance build, and all six Playwright suites (`acceptance`,
+`request-journal`, `project-journal`, `event-journal`, `member-space`,
+`event-studio`) passed; live member routes remain access-gated and unverified.
+
+## Issue #43 public accessibility follow-up — 25 December 2026
+
+Reviewed all 10 `<img`/`<Image` usages across `src/` (informative `alt` values
+present; decorative marks use `alt=""` inside `aria-hidden` or labeled wrappers;
+both alternate archive photos in `src/content/past-events.ts` disclose their
+alternate source in `alt` and visible `photoCaption`). Desktop (`1440×900`) axe
+WCAG 2.2 AA scans across `/`, `/lab`, `/explore`, `/sign-in`, `/sign-up`,
+`/forgot-password`, and `/reset-password` in light and dark themes returned zero
+violations, zero images missing `alt`, and valid `H1 → H2 → H3` heading order;
+all seven routes also fit `640×360` (200% zoom equivalent) with `0 px`
+horizontal overflow.
+
+Fixed two concrete findings: added `role="group"` to `.event-carousel-arrows`
+and `.event-carousel-dots` in `src/components/past-event-carousel.tsx` (clearing
+the `aria-prohibited-attr` incomplete warnings in both themes) and added a
+3 px high-contrast `:focus-visible` outline (`#ffe029` light / `#050505` dark,
+`outline-offset: -3px`) to `.playful-site .maker-ticker-content` in
+`src/app/home-refinements.css`. Re-verified with `npm run lint`,
+`npm run typecheck`, `npm run build:acceptance`, targeted axe/focus probe
+(`ariaProhibited=0`, `role="group"` confirmed, 3 px outlines confirmed), and a
+full `npm run test:acceptance` rerun (exit 0). Remaining `incomplete` axe
+`color-contrast` items reflect CSS background gradients/complex text shadows or
+overlapped auth canvas layers and were not manually measured; manual
+screen-reader, physical touch/software-keyboard, live member/auth, and
+independent-reviewer checks remain open.
+
 ## Modern brutalist print layer — 21 October 2026
 
 The homepage now uses the newly supplied vector and poster references as a

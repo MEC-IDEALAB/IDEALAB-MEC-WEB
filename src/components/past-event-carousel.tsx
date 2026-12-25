@@ -72,7 +72,7 @@ export function PastEventCarousel({ variant = 'feature' }: { variant?: 'feature'
     >
       <div className="event-carousel-topline">
         <span>ARCHIVE / 01—04</span>
-        <div className="event-carousel-arrows" aria-label="Event carousel controls">
+        <div className="event-carousel-arrows" role="group" aria-label="Event carousel controls">
           <button type="button" onClick={() => moveBy(-1)} aria-label="Previous event">
             <ChevronLeft size={20} aria-hidden="true" />
           </button>
@@ -125,7 +125,7 @@ export function PastEventCarousel({ variant = 'feature' }: { variant?: 'feature'
         </div>
       </div>
       <div className="event-carousel-footer">
-        <div className="event-carousel-dots" aria-label="Choose an event">
+        <div className="event-carousel-dots" role="group" aria-label="Choose an event">
           {pastEvents.map((event, index) => (
             <button
               key={event.title}

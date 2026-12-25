@@ -27,7 +27,7 @@ if (!acceptanceArtifactDirectory.startsWith(`${workspaceRoot}${sep}`)) {
 const acceptanceArtifact = name => resolve(acceptanceArtifactDirectory, name);
 await mkdir(acceptanceArtifactDirectory, { recursive: true });
 function observeFilmExit(page) {
-  return page.evaluate(() => new Promise(resolve => {
+  const exit = page.evaluate(() => new Promise(resolve => {
     const root = document.documentElement;
     const capture = () => {
       const mark = document.querySelector('.loader-build').getBoundingClientRect();
@@ -41,6 +41,10 @@ function observeFilmExit(page) {
     const observer = new MutationObserver(() => { if (root.dataset.boot === 'leaving') { observer.disconnect(); resolve(capture()); } });
     observer.observe(root, { attributes: true, attributeFilter: ['data-boot'] });
   }));
+  // Keep browser teardown from masking the first failing assertion when an
+  // earlier loader check exits before this observation is awaited.
+  exit.catch(() => {});
+  return exit;
 }
 async function setTheme(page, theme) {
   await page.waitForFunction(() => {
@@ -290,7 +294,7 @@ try {
   await markerPreviewContext.close();
   const context = await browser.newContext();
   // The dedicated loader contexts above measure the first visit. These public
-  // content checks represent a repeat visit, so the ten-second splash should
+  // content checks represent a repeat visit, so the short intro splash should
   // not make unrelated page interactions start while content is inert.
   await context.addInitScript(() => sessionStorage.setItem('idealab-mec:loader-seen:v3', '1'));
   const page = await context.newPage();
@@ -353,37 +357,14 @@ try {
     const rect = element.getBoundingClientRect();
     return { width: rect.width, height: rect.height };
   });
-  const waitForFilmAge = age => loaderPage.waitForFunction(age => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= age, age);
-  const opacity = selector => loaderPage.locator(selector).evaluate(element => Number(getComputedStyle(element).opacity));
-  await waitForFilmAge(1000);
-  assert(await opacity('.loader-chapter--one') >= .99 && await opacity('.loader-core') === 0 && await opacity('.ascii-tv') >= .99, 'Act one tunes the ASCII television into the hands while the first caption is readable');
-  await loaderPage.screenshot({ path: acceptanceArtifact('intro-act-one.png') });
-  await waitForFilmAge(3500);
-  assert(await opacity('.loader-chapter--two') >= .99 && await opacity('.ascii-packet--left') >= .99, 'Act two sends blue signal packets toward the fingertips');
-  const packetPosition = await loaderPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate);
-  await loaderPage.waitForTimeout(150);
-  assert.notEqual(await loaderPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate), packetPosition, 'The blue signal travels rather than remaining a static decoration');
-  await loaderPage.screenshot({ path: acceptanceArtifact('intro-act-two.png') });
-  await waitForFilmAge(6000);
-  assert(await opacity('.loader-chapter--three') >= .99 && await opacity('.ascii-connection') >= .99 && await opacity('.ascii-tv') === 0 && await opacity('.ascii-burst') > .7, 'Act three forms the fingertip connection and expands a single code burst after leaving the television');
-  assert(await loaderPage.locator('.ascii-bridge').evaluate(element => Number.parseFloat(getComputedStyle(element).strokeDashoffset)) < .02, 'The connection bridge has drawn completely');
-  await loaderPage.screenshot({ path: acceptanceArtifact('intro-act-three.png') });
-  await waitForFilmAge(8500);
-  assert(await opacity('.loader-core') >= .99 && await opacity('.loader-chapter--four') >= .99 && await opacity('.loader-ascii') < .1, 'Act four hands focus from the artwork to the readable IDEALAB identity');
-  assert(await opacity('.loader-caption') >= .99, 'The final brand caption is readable before exit');
-  const settledWords = await loaderPage.locator('.loader-title-chunk > span').evaluateAll(elements => elements.every(word => {
-    const box = word.getBoundingClientRect(), clip = word.parentElement.getBoundingClientRect();
-    return Number(getComputedStyle(word).opacity) >= .99 && box.top >= clip.top - 1 && box.bottom <= clip.bottom + 1;
-  }));
-  assert(settledWords, 'The staggered brand lettering has fully cleared its masks in the final act');
-  await loaderPage.screenshot({ path: acceptanceArtifact('wordmark-loading.png') });
+  assert(await loaderPage.getByRole('button', { name: 'Skip intro' }).evaluate(element => element.getBoundingClientRect().height) >= 48, 'Styled Skip intro retains a 48px touch target');
   releaseScripts();
   const exitState = await loaderExitState;
   assert.equal(exitState.inert, true, 'Page content stays inert at the instant the loader begins its exit');
-  assert(exitState.visualAge >= 10000, `The complete composition remains animated for a full 10 seconds after it is visible (${Math.round(exitState.visualAge)} ms)`);
-  assert(exitState.bootAge >= exitState.visualAge && exitState.bootAge < 15000, `A normal first visit completes within the loader's 15-second watchdog (${Math.round(exitState.bootAge)} ms)`);
+  assert(exitState.visualAge >= 2400, `The complete composition receives its full 2.4-second visible intro (${Math.round(exitState.visualAge)} ms)`);
+  assert(exitState.bootAge >= exitState.visualAge && exitState.bootAge < 8000, `A normal first visit completes before the 8-second startup watchdog (${Math.round(exitState.bootAge)} ms)`);
   assert.deepEqual(exitState.markSize, buildMarkerSizeDuringLoading, 'The prototype mark keeps one size through the CSS fallback to fade handoff');
-  assert.match(await loaderPage.locator('.boot-loader').evaluate(element => getComputedStyle(element).transitionDuration), /^0\.32s(?:,|$)/, 'Boot screen has a measured fade-out');
+  assert.match(await loaderPage.locator('.boot-loader').evaluate(element => getComputedStyle(element).transitionDuration), /^0\.24s(?:,|$)/, 'Boot screen has a measured fade-out');
   await loaderPage.locator('.boot-loader').waitFor({ state: 'hidden' });
   assert.equal(await loaderPage.locator('#site-content').evaluate(element => element.inert), false, 'Page content becomes interactive after the loader exits');
   if (!await loaderPage.getByRole('link', { name: 'Skip to content' }).evaluate(element => element === document.activeElement)) await loaderPage.keyboard.press('Tab');
@@ -404,6 +385,51 @@ try {
   assert.equal(await loaderPage.locator('#site-content').evaluate(element => element.inert), false, 'Skipping the intro releases page interaction');
   assert(await loaderPage.getByRole('link', { name: 'Skip to content' }).evaluate(element => element === document.activeElement), 'Skipping the intro hands keyboard focus to the skip link');
   await loaderContext.close();
+
+  // Sample each of the four acts deterministically against the real CSS
+  // keyframes on a held preview page so screenshot capture and machine speed
+  // cannot drift past the narrow 2.4-second act windows.
+  const filmBeatsContext = await browser.newContext();
+  const filmBeatsPage = await filmBeatsContext.newPage();
+  let releaseFilmBeatScripts;
+  const filmBeatScriptsReady = new Promise(resolve => { releaseFilmBeatScripts = resolve; });
+  await filmBeatsPage.route('**/_next/static/**/*.js', async route => { await filmBeatScriptsReady; await route.continue(); });
+  await filmBeatsPage.goto(`${base}/?loader=preview`, { waitUntil: 'commit' });
+  await filmBeatsPage.locator('.boot-loader').waitFor({ state: 'visible' });
+  await filmBeatsPage.waitForFunction(() => Number(document.documentElement.dataset.bootVisualStarted) > 0);
+  const seekFilm = ms => filmBeatsPage.locator('.boot-loader').evaluate((element, time) => {
+    for (const animation of element.getAnimations({ subtree: true })) {
+      animation.pause();
+      animation.currentTime = time;
+    }
+    // Force style recomputation before sampling opacity/transform or capturing.
+    return new Promise(resolve => requestAnimationFrame(() => resolve()));
+  }, ms);
+  const opacity = selector => filmBeatsPage.locator(selector).evaluate(element => Number(getComputedStyle(element).opacity));
+  await seekFilm(300);
+  assert(await opacity('.loader-chapter--one') >= .99 && await opacity('.loader-core') === 0 && await opacity('.ascii-tv') >= .99, 'Act one tunes the ASCII television into the hands while the first caption is readable');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('intro-act-one.png') });
+  await seekFilm(850);
+  assert(await opacity('.loader-chapter--two') >= .99 && await opacity('.ascii-packet--left') >= .99, 'Act two sends blue signal packets toward the fingertips');
+  const packetPosition = await filmBeatsPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate);
+  await seekFilm(1000);
+  assert.notEqual(await filmBeatsPage.locator('.ascii-packet--left').evaluate(element => getComputedStyle(element).translate), packetPosition, 'The blue signal travels rather than remaining a static decoration');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('intro-act-two.png') });
+  await seekFilm(1450);
+  assert(await opacity('.loader-chapter--three') >= .99 && await opacity('.ascii-connection') >= .99 && await opacity('.ascii-tv') === 0 && await opacity('.ascii-burst') > .7, 'Act three forms the fingertip connection and expands a single code burst after leaving the television');
+  assert(await filmBeatsPage.locator('.ascii-bridge').evaluate(element => Number.parseFloat(getComputedStyle(element).strokeDashoffset)) < .02, 'The connection bridge has drawn completely');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('intro-act-three.png') });
+  await seekFilm(2100);
+  assert(await opacity('.loader-core') >= .99 && await opacity('.loader-chapter--four') >= .99 && await opacity('.loader-ascii') < .1, 'Act four hands focus from the artwork to the readable IDEALAB identity');
+  assert(await opacity('.loader-caption') >= .99, 'The final brand caption is readable before exit');
+  const settledWords = await filmBeatsPage.locator('.loader-title-chunk > span').evaluateAll(elements => elements.every(word => {
+    const box = word.getBoundingClientRect(), clip = word.parentElement.getBoundingClientRect();
+    return Number(getComputedStyle(word).opacity) >= .99 && box.top >= clip.top - 1 && box.bottom <= clip.bottom + 1;
+  }));
+  assert(settledWords, 'The staggered brand lettering has fully cleared its masks in the final act');
+  await filmBeatsPage.screenshot({ path: acceptanceArtifact('wordmark-loading.png') });
+  releaseFilmBeatScripts();
+  await filmBeatsContext.close();
 
   const earlySkipContext = await browser.newContext();
   const earlySkipPage = await earlySkipContext.newPage();
@@ -427,7 +453,7 @@ try {
   assert.equal(await explicitReplayPage.locator('.ticker-track').first().evaluate(element => getComputedStyle(element).animationName), 'none', 'Explicit intro replay preserves the reduced-motion preference for the page');
   const explicitVisualStart = await explicitReplayPage.evaluate(() => Number(document.documentElement.dataset.bootVisualStarted));
   await explicitReplayPage.locator('.boot-loader').waitFor({ state: 'hidden' });
-  assert(await explicitReplayPage.evaluate(start => performance.now() - start, explicitVisualStart) >= 10000, 'Hydrated explicit replay holds for ten seconds under reduced motion');
+  assert(await explicitReplayPage.evaluate(start => performance.now() - start, explicitVisualStart) >= 2400, 'Hydrated explicit replay completes its short intro under reduced motion');
   await explicitReplayContext.close();
 
   const compactLoaderContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -452,12 +478,12 @@ try {
   });
   assert(compactScene.scrollWidth <= compactScene.viewportWidth && compactScene.coreLeft >= 0 && compactScene.coreRight <= compactScene.viewportWidth, `Compact loader composition stays within the viewport: ${JSON.stringify(compactScene)}`);
   assert.deepEqual(compactScene.markSize, { width: 66, height: 70 }, 'Compact loader uses its intended mobile prototype size');
-  await compactLoaderPage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 8500);
+  await compactLoaderPage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 2100);
   assert(await compactLoaderPage.locator('.loader-core').evaluate(element => Number(getComputedStyle(element).opacity)) >= .99, 'The final identity appears on phone screens before the film exits');
   await compactLoaderPage.screenshot({ path: acceptanceArtifact('wordmark-loading-mobile.png') });
   const compactExit = await compactExitPromise;
-  assert(compactExit.visualAge >= 10000, `Compact loader remains fully visible for a full 10 seconds after assembly (${Math.round(compactExit.visualAge)} ms)`);
-  assert(compactExit.bootAge >= compactExit.visualAge && compactExit.bootAge < 15000, `Compact first visit completes within the loader's 15-second watchdog (${Math.round(compactExit.bootAge)} ms)`);
+  assert(compactExit.visualAge >= 2400, `Compact loader receives the full 2.4-second intro (${Math.round(compactExit.visualAge)} ms)`);
+  assert(compactExit.bootAge >= compactExit.visualAge && compactExit.bootAge < 8000, `Compact first visit completes before the 8-second watchdog (${Math.round(compactExit.bootAge)} ms)`);
   assert.deepEqual(compactExit.markSize, compactScene.markSize, 'Compact prototype mark stays the same size into its fade');
   await compactLoaderPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'));
   await compactLoaderContext.close();
@@ -472,7 +498,7 @@ try {
   });
   const landscapeLoadingSize = await landscapeSize();
   assert.deepEqual(landscapeLoadingSize, { width: 38, height: 40 }, 'Short landscape composition uses its compact brand mark while loading');
-  await landscapePage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 8500);
+  await landscapePage.waitForFunction(() => performance.now() - Number(document.documentElement.dataset.bootVisualStarted) >= 2100);
   await landscapePage.screenshot({ path: acceptanceArtifact('wordmark-loading-landscape.png') });
   assert.deepEqual((await landscapeExit).markSize, landscapeLoadingSize, 'Short landscape brand mark does not resize when the intro begins to fade');
   await landscapeContext.close();
@@ -502,7 +528,7 @@ try {
   await brokenTexturePage.route('**/intro/hand-left.png', route => route.fulfill({ status: 404, body: '' }));
   await brokenTexturePage.goto(`${base}/?intro=replay`, { waitUntil: 'domcontentloaded' });
   await brokenTexturePage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'), null, { timeout: 5000 });
-  assert.equal(await brokenTexturePage.locator('#site-content').evaluate(element => element.inert), false, 'A failed texture immediately releases the page instead of leaving a blank ten-second film');
+  assert.equal(await brokenTexturePage.locator('#site-content').evaluate(element => element.inert), false, 'A failed texture immediately releases the page instead of leaving a blank intro film');
   await brokenTextureContext.close();
 
   const reducedLoaderContext = await browser.newContext({ reducedMotion: 'reduce' });
@@ -601,13 +627,13 @@ try {
     delete globalThis.__idealabSceneHold;
   });
   await delayedVisualPage.waitForFunction(() => Number(document.documentElement.dataset.bootVisualStarted) > 0, null, { timeout: 10000 });
-  await delayedVisualPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', null, { timeout: 16000 });
+  await delayedVisualPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', null, { timeout: 10000 });
   const delayedVisualTiming = await delayedVisualPage.evaluate(() => ({
     bootAge: performance.now() - Number(document.documentElement.dataset.bootStarted),
     visualAge: performance.now() - Number(document.documentElement.dataset.bootVisualStarted),
   }));
-  assert(delayedVisualTiming.bootAge > 15000, `Delayed scene readiness does not truncate the film at the former 15-second cutoff (${Math.round(delayedVisualTiming.bootAge)} ms)`);
-  assert(delayedVisualTiming.visualAge >= 10000, `The complete script still receives ten seconds after delayed readiness (${Math.round(delayedVisualTiming.visualAge)} ms)`);
+  assert(delayedVisualTiming.bootAge > 6000, `Delayed scene readiness starts the intro only after CSS is ready (${Math.round(delayedVisualTiming.bootAge)} ms)`);
+  assert(delayedVisualTiming.visualAge >= 2400, `The complete script still receives the full intro after delayed readiness (${Math.round(delayedVisualTiming.visualAge)} ms)`);
   await delayedVisualPage.locator('.boot-loader').waitFor({ state: 'hidden' });
   await delayedVisualContext.close();
 
@@ -620,13 +646,13 @@ try {
   await watchdogPage.locator('.boot-loader').waitFor({ state: 'visible' });
   await watchdogPage.waitForFunction(() => document.getElementById('site-content')?.inert === true);
   const watchdogStart = await watchdogPage.evaluate(() => Number(document.documentElement.dataset.bootStarted));
-  await watchdogPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', { timeout: 18000 });
+  await watchdogPage.waitForFunction(() => document.documentElement.dataset.boot === 'leaving', { timeout: 10000 });
   const visibleNoHydrationTiming = await watchdogPage.evaluate(start => ({
     bootAge: performance.now() - start,
     visualAge: performance.now() - Number(document.documentElement.dataset.bootVisualStarted),
   }), watchdogStart);
-  assert(visibleNoHydrationTiming.visualAge >= 10000, `The inline fallback preserves 10 seconds of visible motion even without hydration (${Math.round(visibleNoHydrationTiming.visualAge)} ms)`);
-  assert(visibleNoHydrationTiming.bootAge < 20000, `A visible loader still exits before the no-visual safety bound (${Math.round(visibleNoHydrationTiming.bootAge)} ms)`);
+  assert(visibleNoHydrationTiming.visualAge >= 2400, `The inline fallback preserves the complete intro even without hydration (${Math.round(visibleNoHydrationTiming.visualAge)} ms)`);
+  assert(visibleNoHydrationTiming.bootAge < 8000, `A visible loader exits before the 8-second startup watchdog (${Math.round(visibleNoHydrationTiming.bootAge)} ms)`);
   await watchdogPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'));
   assert.equal(await watchdogPage.locator('#site-content').evaluate(element => element.inert), false, 'The no-hydration watchdog always releases page inertness');
   await watchdogPage.keyboard.press('Tab');
@@ -655,9 +681,9 @@ try {
   await noVisualCssIntercepted;
   const noVisualStart = await noVisualPage.evaluate(() => Number(document.documentElement.dataset.bootStarted));
   await noVisualPage.waitForFunction(() => !Number(document.documentElement.dataset.bootVisualStarted), null, { timeout: 1000 });
-  await noVisualPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'), { timeout: 22500 });
+  await noVisualPage.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'), { timeout: 10000 });
   const noVisualElapsed = await noVisualPage.evaluate(start => performance.now() - start, noVisualStart);
-  assert(noVisualElapsed >= 20000 && noVisualElapsed < 22000, `The no-visual fallback releases within its bounded 20-second watchdog (${Math.round(noVisualElapsed)} ms)`);
+  assert(noVisualElapsed >= 8000 && noVisualElapsed < 10000, `The no-visual fallback releases within its bounded 8-second watchdog (${Math.round(noVisualElapsed)} ms)`);
   assert.equal(await noVisualPage.locator('#site-content').evaluate(element => element.inert), false, 'The no-visual fallback always releases page inertness');
   assert.equal(await noVisualPage.locator('.boot-loader').evaluate(element => getComputedStyle(element).display), 'none', 'The failed-CSS fallback stays hidden after its watchdog releases the page');
   releaseNoVisualScripts();
@@ -673,7 +699,7 @@ try {
     await fallbackPage.goto(base, { waitUntil: 'commit' });
     const fallbackSkip = fallbackPage.getByRole('button', { name: 'Skip intro' });
     await fallbackSkip.waitFor({ state: 'visible' });
-    assert(await fallbackSkip.evaluate(element => element.getBoundingClientRect().height) >= 44, `Failed-CSS Skip retains a touch target at ${width}px`);
+    assert(await fallbackSkip.evaluate(element => element.getBoundingClientRect().height) >= 48, `Failed-CSS Skip retains a 48px touch target at ${width}px`);
     assert.equal(await fallbackPage.locator('.loader-ascii').evaluate(element => getComputedStyle(element).display), 'none', 'Unstyled film layers are suppressed while scene CSS is unavailable');
     await fallbackSkip.click();
     await fallbackPage.locator('.boot-loader').waitFor({ state: 'hidden' });
@@ -754,6 +780,13 @@ try {
     assert(await page.evaluate(() => getComputedStyle(document.body).backgroundColor !== 'rgba(0, 0, 0, 0)'), 'The global theme stylesheet must be applied');
     assert.match(await page.title(), /IDEALAB MEC/);
     assert.equal(await page.locator('main').count(), 1);
+    if (width <= 600) {
+      const headerSignIn = await page.locator('.site-header .header-signin').boundingBox();
+      assert(headerSignIn && headerSignIn.height >= 48, `Public sign-in remains a 48px touch target at ${width}px`);
+      const visibleThemeToggle = page.locator('.theme-toggle:visible').first();
+      const themeBounds = await visibleThemeToggle.boundingBox();
+      assert(themeBounds && themeBounds.width >= 48 && themeBounds.height >= 48, `Public theme control remains a 48px touch target at ${width}px`);
+    }
     assert.equal(await page.getByText('THE MAKER SPIRIT, AT MEC.', { exact: true }).count(), 0);
     assert.equal(await page.locator('.hero-footnote').count(), 0);
     assert.equal(await page.locator('.facility-card').count(), 3, 'Homepage shows three curated facility highlights');
@@ -1159,9 +1192,15 @@ try {
   await page.goto(base + '/sign-up');
   await page.getByRole('heading', { name: 'Create your account' }).waitFor();
   assert(await page.getByRole('button', { name: 'Create account', exact: true }).isDisabled(), 'Registration remains gated until the shared backend passes validation');
-  assert.equal(await page.getByText(/contact the lab team/i).count(), 0, 'Signup does not redirect account creation to a contact link');
+  const signupSupportLink = page.getByRole('link', { name: /contact the lab team/i });
+  assert(await signupSupportLink.isVisible(), 'Signup gives visitors a support path while account creation is gated');
+  assert.equal(await signupSupportLink.getAttribute('href'), 'mailto:idealab@mec.ac.in');
+  assert((await signupSupportLink.boundingBox())?.height >= 48, 'Signup support link has a 48px touch target');
   await page.getByRole('link', { name: 'Back to sign in' }).click();
   await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  const signInSupportLink = page.getByRole('link', { name: 'Contact the lab team' });
+  assert(await signInSupportLink.isVisible(), 'Sign-in also gives visitors a support path while account access is gated');
+  assert((await signInSupportLink.boundingBox())?.height >= 48, 'Sign-in support link has a 48px touch target');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base + '/design/onboarding');
   await page.getByRole('heading', { name: 'Tell us a little about yourself.' }).waitFor();

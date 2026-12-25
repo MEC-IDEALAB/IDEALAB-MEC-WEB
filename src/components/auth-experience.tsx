@@ -80,6 +80,7 @@ export async function AuthExperience({ initialView, notice }: { initialView: Aut
       <PasswordField disabled={!configured} />
       <SubmitButton disabled={!configured} pendingText="Signing in…">Sign in <ArrowUpRight size={18} aria-hidden="true" /></SubmitButton>
     </form>
+    {!configured && <p className="small-copy auth-support-note">Need help? <a href="mailto:idealab@mec.ac.in">Contact the lab team</a>.</p>}
     <div className="auth-divider">or</div>
     <GoogleSignIn disabled={entry.state === 'unavailable'} />
     {configured && <p className="small-copy auth-confirm-link"><Link href="/confirm-email">Need a confirmation link?</Link></p>}
@@ -98,6 +99,7 @@ export async function AuthExperience({ initialView, notice }: { initialView: Aut
         <SubmitButton disabled={!signupConfigured} pendingText="Creating account…">Create account <ArrowUpRight size={18} aria-hidden="true" /></SubmitButton>
       </fieldset>
     </form>
+    {!signupConfigured && <p className="small-copy auth-support-note">Need help? <a href="mailto:idealab@mec.ac.in">Contact the lab team</a>.</p>}
     <div className="auth-divider">or</div>
     <GoogleSignIn disabled={entry.state === 'unavailable'} />
     {signupConfigured && <p className="small-copy auth-create-note">Confirm your email, then sign in.</p>}

@@ -112,7 +112,7 @@ const BOOT_LOADING_FALLBACK_CSS = `
 .boot-loader { display: none; }
 .boot-loader .loader-ascii, .boot-loader .loader-film-heading, .boot-loader .loader-film-captions { display: none; }
 .boot-loader .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-.boot-loader .loader-skip { position: absolute; top: max(20px,env(safe-area-inset-top)); right: 20px; z-index: 3; min-height: 44px; padding: 10px 16px; border: 1px solid #b1b7c1; border-radius: 999px; background: #000; color: #f5f4ee; font: inherit; cursor: pointer; }
+.boot-loader .loader-skip { position: absolute; top: max(20px,env(safe-area-inset-top)); right: 20px; z-index: 3; min-height: 48px; padding: 10px 16px; border: 1px solid #b1b7c1; border-radius: 999px; background: #000; color: #f5f4ee; font: inherit; cursor: pointer; }
 .boot-loader .loader-skip:focus-visible { outline: 3px solid #ffe029; outline-offset: 4px; }
 html[data-boot="loading"] .boot-loader {
   position: fixed;

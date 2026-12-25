@@ -15,7 +15,7 @@
 .setup-progress li[data-complete=true]>span:first-child{background:var(--ink);color:var(--surface);border-color:var(--ink)}
 .setup-step-heading .eyebrow{font-size:.65rem;color:var(--muted)}
 .setup-step-heading h2{font-family:var(--font-editorial),sans-serif;font-size:clamp(1.6rem,4vw,2.2rem);font-weight:800;line-height:1.1;margin:4px 0 7px;scroll-margin:20px}
-.setup-step-heading h2:focus{outline:none}
+.setup-step-heading h2:focus{outline:3px solid var(--primary);outline-offset:6px;border-radius:4px}
 .setup-private-note{display:flex;gap:6px;align-items:center;font-size:.73rem;line-height:1.4}
 .setup-step-body{min-height:190px;margin-top:18px}
 .setup-wizard .onboarding-fieldset{margin:0}
